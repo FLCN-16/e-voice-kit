@@ -178,6 +178,61 @@ defmodule EVoiceKit.Endpoint do
     |> halt()
   end
 
+  # Browser voice-agent audio socket. It reuses the short-lived participant
+  # token and carries PCMU audio frames to Sarvam STT plus synthesized speech
+  # back to the browser.
+  get "/rtc/v1/voice" do
+    token = conn.query_params["token"]
+
+    conn
+    |> WebSockAdapter.upgrade(EVoiceKit.Transports.BrowserVoiceSocket, [token: token],
+      timeout: :infinity
+    )
+    |> halt()
+  end
+
+  # Public browser example token. This is deliberately restricted to one demo
+  # room, short-lived, and without data-channel permissions. The issuer key for
+  # general token creation remains backend-only.
+  post "/rtc/v1/demo-token" do
+    identity = "browser_" <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+
+    claims = %{
+      "tenant_id" => "public-demo",
+      "room" => "browser-example",
+      "identity" => identity,
+      "permissions" => %{
+        "can_publish" => true,
+        "can_subscribe" => true,
+        "can_publish_data" => false
+      }
+    }
+
+    case EVoiceKit.Auth.Token.generate(claims, ttl: 300) do
+      {:ok, token} ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(
+          200,
+          Jason.encode!(%{
+            "token" => token,
+            "tenant_id" => claims["tenant_id"],
+            "room" => claims["room"],
+            "identity" => identity,
+            "permissions" => claims["permissions"],
+            "expires_in" => 300
+          })
+        )
+
+      {:error, reason} ->
+        Logger.error("Demo token issuance failed: #{inspect(reason)}")
+
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(503, Jason.encode!(%{"error" => "demo_token_unavailable"}))
+    end
+  end
+
   # Token issuance is a backend-only operation. The issuer key must never be shipped
   # to browser/mobile clients; end users receive short-lived tokens from their backend.
   post "/rtc/v1/token" do

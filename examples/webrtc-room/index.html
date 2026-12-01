@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>E-Voice-Kit WebRTC Room</title>
+    <style>
+      :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #10151c; color: #e7edf5; }
+      body { max-width: 760px; margin: 8vh auto; padding: 0 24px; }
+      main { background: #19222d; border: 1px solid #2d3a49; border-radius: 18px; padding: 28px; }
+      h1 { margin-top: 0; } p { color: #aebdcd; }
+      label { display: block; margin: 16px 0 6px; color: #cbd6e2; }
+      input { box-sizing: border-box; width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #405166; background: #111922; color: inherit; }
+      button { border: 0; border-radius: 8px; padding: 11px 16px; margin: 18px 8px 0 0; background: #75d5b0; color: #10231c; font-weight: 700; cursor: pointer; }
+      button.secondary { background: #35475b; color: #e7edf5; }
+      #status { margin-top: 18px; padding: 12px; border-radius: 8px; background: #111922; color: #75d5b0; overflow-wrap: anywhere; }
+      audio { display: block; width: 100%; margin-top: 18px; }
+      small { color: #aebdcd; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>WebRTC room</h1>
+      <p>Join a WebRTC room and talk to the Sarvam voice agent. Saaras handles speech recognition, Sarvam LLM generates replies, and Bulbul speaks them back. Say goodbye to end the session after the agent finishes its farewell.</p>
+      <label for="server">E-Voice-Kit server origin</label>
+      <input id="server" value="https://projects.thefalcon.dev/e-voice-kit" autocomplete="url" />
+      <p>The page can request a five-minute token for the shared demo room (maximum four participants). It fills the token field automatically; no issuer key is sent to the browser.</p>
+      <button id="get-token" class="secondary" type="button">Get demo token</button>
+      <label for="token">Short-lived room token</label>
+      <input id="token" type="password" placeholder="Paste a token issued by your trusted backend" autocomplete="off" />
+      <button id="join">Connect voice agent</button>
+      <button id="leave" class="secondary" disabled>Leave</button>
+      <label for="track-sid">Remote audio track SID (optional)</label>
+      <input id="track-sid" placeholder="Enter a published track SID" />
+      <button id="subscribe" class="secondary" disabled>Subscribe to track</button>
+      <div id="status" role="status">Disconnected</div>
+      <section aria-live="polite">
+        <h2>Conversation</h2>
+        <div id="transcript">Your conversation will appear here.</div>
+      </section>
+      <label for="remote-audio">Other room audio</label>
+      <audio id="remote-audio" autoplay controls></audio>
+      <p><small>Microphone access requires localhost or HTTPS. The demo token is short-lived, and the server issuer key never goes to the browser.</small></p>
+    </main>
+    <script src="app.js?v=20261201.3" defer></script>
+  </body>
+</html>

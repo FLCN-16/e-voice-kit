@@ -9,14 +9,13 @@ defmodule EVoiceKit.Clients.SarvamSTT do
   @behaviour EVoiceKit.Providers.STT
   use WebSockex
   require Logger
-  alias EVoiceKit.Codec.G711
 
   @default_host "api.sarvam.ai"
 
   defstruct session_pid: nil,
             call_id: nil,
             language_code: "hi-IN",
-            model: "saaras:v2"
+            model: "saaras:v4"
 
   @doc """
   Starts a Sarvam AI STT streaming client for an active call.
@@ -25,7 +24,7 @@ defmodule EVoiceKit.Clients.SarvamSTT do
   def start_link(session_pid, call_id, opts \\ []) do
     api_key = opts[:api_key] || Application.get_env(:e_voice_kit, :sarvam_api_key)
     language_code = opts[:language_code] || Application.get_env(:e_voice_kit, :sarvam_stt_language, "hi-IN")
-    model = opts[:model] || "saaras:v2"
+    model = opts[:model] || Application.get_env(:e_voice_kit, :sarvam_stt_model, "saaras:v4")
 
     if is_nil(api_key) or api_key == "" do
       Logger.warning("[SarvamSTT:#{call_id}] SARVAM_API_KEY is not configured")
@@ -35,7 +34,9 @@ defmodule EVoiceKit.Clients.SarvamSTT do
       URI.encode_query(%{
         "language_code" => language_code,
         "model" => model,
-        "sample_rate" => "8000"
+        "sample_rate" => "8000",
+        "encoding" => "mulaw",
+        "stream_type" => "fast"
       })
 
     url = "wss://#{@default_host}/speech-to-text-realtime/ws?#{params}"
@@ -55,12 +56,12 @@ defmodule EVoiceKit.Clients.SarvamSTT do
   end
 
   @doc """
-  Streams a chunk of telephony μ-law audio to Sarvam AI (decoded to 16-bit linear PCM).
+  Streams 8 kHz μ-law audio to Sarvam AI's realtime API.
   """
   @impl EVoiceKit.Providers.STT
   def send_audio(pid, mulaw_chunk) when is_binary(mulaw_chunk) do
-    pcm_audio = G711.decode_mulaw(mulaw_chunk)
-    WebSockex.send_frame(pid, {:binary, pcm_audio})
+    payload = Jason.encode!(%{event: "audio_input", audio: Base.encode64(mulaw_chunk)})
+    WebSockex.send_frame(pid, {:text, payload})
   end
 
   @doc """
@@ -68,7 +69,7 @@ defmodule EVoiceKit.Clients.SarvamSTT do
   """
   @impl EVoiceKit.Providers.STT
   def close(pid) do
-    WebSockex.send_frame(pid, {:text, Jason.encode!(%{"type" => "flush"})})
+    WebSockex.send_frame(pid, {:text, Jason.encode!(%{event: "flush"})})
   end
 
   # WebSockex Callbacks
@@ -82,7 +83,7 @@ defmodule EVoiceKit.Clients.SarvamSTT do
   @impl true
   def handle_frame({:text, msg}, state) do
     case Jason.decode(msg) do
-      {:ok, %{"transcript" => text, "is_final" => true}} ->
+      {:ok, %{"event" => "transcript.final", "text" => text}} ->
         trimmed = String.trim(text)
 
         if trimmed != "" do
@@ -92,11 +93,16 @@ defmodule EVoiceKit.Clients.SarvamSTT do
 
         {:ok, state}
 
-      {:ok, %{"transcript" => text}} ->
-        if String.trim(text) != "" do
-          send(state.session_pid, {:stt_speech_started, state.call_id})
-        end
+      {:ok, %{"event" => "vad.speech_start"}} ->
+        send(state.session_pid, {:stt_speech_started, state.call_id})
+        {:ok, state}
 
+      {:ok, %{"event" => "transcript.partial", "text" => text}} ->
+        send(state.session_pid, {:stt_transcript_partial, state.call_id, text})
+        {:ok, state}
+
+      {:ok, %{"event" => "error"} = error} ->
+        Logger.warning("[SarvamSTT:#{state.call_id}] Sarvam error: #{inspect(Map.take(error, ["code", "message", "is_fatal"]))}")
         {:ok, state}
 
       {:ok, _} ->

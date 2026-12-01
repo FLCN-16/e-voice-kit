@@ -181,9 +181,12 @@ defmodule EVoiceKit.LLM.Agent do
 
   @impl true
   def handle_info(:emit_filler, %{stream_active: true, tokens_emitted: 0} = state) do
-    filler = Enum.random(@default_fillers)
-    Logger.debug("[Agent:#{state.call_id}] Emitting filler phrase: #{filler}")
-    send(state.session_pid, {:brain_filler, filler})
+    if Keyword.get(state.config, :enable_fillers, true) do
+      filler = Enum.random(@default_fillers)
+      Logger.debug("[Agent:#{state.call_id}] Emitting filler phrase: #{filler}")
+      send(state.session_pid, {:brain_filler, filler})
+    end
+
     {:noreply, %{state | filler_timer: nil}}
   end
 
@@ -248,7 +251,15 @@ defmodule EVoiceKit.LLM.Agent do
       send(state.session_pid, {:brain_token, chunk})
     end
 
-    tool_calls_list = Map.values(state.pending_tool_calls)
+    allowed_tools =
+      state.tools
+      |> Enum.map(&get_in(&1, ["function", "name"]))
+      |> MapSet.new()
+
+    tool_calls_list =
+      state.pending_tool_calls
+      |> Map.values()
+      |> Enum.filter(&MapSet.member?(allowed_tools, &1.name))
 
     if tool_calls_list != [] or finish_reason in ["tool_calls", "function_call"] do
       # 2. Model requested tool calls
@@ -335,8 +346,10 @@ defmodule EVoiceKit.LLM.Agent do
   defp handle_tool_execution(tool_calls, state) do
     Logger.info("[Agent:#{state.call_id}] Executing #{length(tool_calls)} tool calls")
 
-    # Send filler while tools execute
-    send(state.session_pid, {:brain_filler, "Checking that right now for you."})
+    # Avoid an unrelated filler before the farewell on end_call.
+    unless Enum.all?(tool_calls, &(&1.name == "end_call")) do
+      send(state.session_pid, {:brain_filler, "Checking that right now for you."})
+    end
 
     # Execute tools concurrently
     results = Tools.execute_tools(tool_calls, %{call_id: state.call_id, config: state.config})
@@ -377,18 +390,33 @@ defmodule EVoiceKit.LLM.Agent do
 
     new_messages = state.messages ++ [assistant_msg] ++ tool_result_msgs
 
-    # Trigger second LLM turn to verbalize tool results to caller
-    updated_state = %{
-      state
-      | messages: new_messages,
-        pending_tool_calls: %{},
-        tokens_emitted: 0,
-        current_assistant_text: "",
-        chunker: SentenceChunker.reset(state.chunker)
-    }
+    if Enum.any?(tool_calls, &(&1.name == "end_call")) do
+      send(state.session_pid, {:brain_turn_complete})
 
-    start_llm_stream(updated_state)
-    {:noreply, updated_state}
+      {:noreply,
+       %{
+         state
+         | messages: new_messages,
+           stream_active: false,
+           streaming_task: nil,
+           filler_timer: nil,
+           current_assistant_text: "",
+           pending_tool_calls: %{}
+       }}
+    else
+      # Trigger second LLM turn to verbalize tool results to caller
+      updated_state = %{
+        state
+        | messages: new_messages,
+          pending_tool_calls: %{},
+          tokens_emitted: 0,
+          current_assistant_text: "",
+          chunker: SentenceChunker.reset(state.chunker)
+      }
+
+      start_llm_stream(updated_state)
+      {:noreply, updated_state}
+    end
   end
 
   defp terminate_active_stream(state) do

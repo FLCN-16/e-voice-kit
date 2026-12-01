@@ -1,7 +1,7 @@
 # ==========================================
 # Build Stage
 # ==========================================
-FROM hexpm/elixir:1.16.2-erlang-26.2.3-alpine-3.19.1 AS build
+FROM elixir:1.18.3-alpine AS build
 
 RUN apk add --no-cache bash build-base git rust cargo pkgconf openssl-dev libsrtp-dev
 
@@ -29,9 +29,9 @@ RUN mix release
 # ==========================================
 # Runtime Stage
 # ==========================================
-FROM alpine:3.19.1 AS app
+FROM alpine:3.21 AS app
 
-RUN apk add --no-cache libstdc++ ncurses-libs openssl libsrtp
+RUN apk add --no-cache curl libstdc++ ncurses-libs openssl libsrtp
 
 WORKDIR /app
 

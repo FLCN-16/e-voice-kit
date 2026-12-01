@@ -498,7 +498,14 @@ defmodule EVoiceKit.Signaling.Session do
         pid
 
       _ ->
-        case RoomDynamicSupervisor.start_room(room_name, tenant_id: tenant_id) do
+        room_opts =
+          if tenant_id == "public-demo" and room_name == "browser-example" do
+            [tenant_id: tenant_id, max_participants: 4]
+          else
+            [tenant_id: tenant_id]
+          end
+
+        case RoomDynamicSupervisor.start_room(room_name, room_opts) do
           {:ok, pid} -> pid
           {:error, {:already_started, pid}} -> pid
           _ -> nil

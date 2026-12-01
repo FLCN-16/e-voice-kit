@@ -5,24 +5,22 @@ defmodule EVoiceKit.Clients.SarvamTTS do
   Generates high-naturalness speech for Indian languages (Hindi, Tamil, Telugu,
   Kannada, Bengali, Marathi, Gujarati, etc.).
   Connects to `wss://api.sarvam.ai/text-to-speech/ws`.
-  Audio received is transcoded to G.711 μ-law for telephony playback.
+  Audio is requested as G.711 μ-law for direct browser playback.
   """
 
   @behaviour EVoiceKit.Providers.TTS
   use WebSockex
   require Logger
-  alias EVoiceKit.Codec.G711
 
   @default_host "api.sarvam.ai"
-  @default_speaker "meera"
+  @default_speaker "simran"
   @default_language "hi-IN"
 
   defstruct session_pid: nil,
             call_id: nil,
             language_code: @default_language,
             speaker: @default_speaker,
-            model: "bulbul:v2",
-            api_key: nil
+            model: "bulbul:v3"
 
   @doc """
   Starts a Sarvam AI TTS streaming client for an active call.
@@ -32,13 +30,13 @@ defmodule EVoiceKit.Clients.SarvamTTS do
     api_key = opts[:api_key] || Application.get_env(:e_voice_kit, :sarvam_api_key)
     language_code = opts[:language_code] || Application.get_env(:e_voice_kit, :sarvam_tts_language, @default_language)
     speaker = opts[:speaker] || Application.get_env(:e_voice_kit, :sarvam_tts_speaker, @default_speaker)
-    model = opts[:model] || "bulbul:v2"
+    model = opts[:model] || Application.get_env(:e_voice_kit, :sarvam_tts_model, "bulbul:v3")
 
     if is_nil(api_key) or api_key == "" do
       Logger.warning("[SarvamTTS:#{call_id}] SARVAM_API_KEY is not configured")
     end
 
-    url = "wss://#{@default_host}/text-to-speech/ws"
+    url = "wss://#{@default_host}/text-to-speech/ws?#{URI.encode_query(%{model: model, send_completion_event: true})}"
 
     headers = [
       {"api-subscription-key", api_key || ""}
@@ -49,8 +47,7 @@ defmodule EVoiceKit.Clients.SarvamTTS do
       call_id: call_id,
       language_code: language_code,
       speaker: speaker,
-      model: model,
-      api_key: api_key
+      model: model
     }
 
     WebSockex.start_link(url, __MODULE__, state, extra_headers: headers)
@@ -80,56 +77,70 @@ defmodule EVoiceKit.Clients.SarvamTTS do
 
     # Send initial configuration frame
     init_payload = %{
-      "language_code" => state.language_code,
-      "speaker" => state.speaker,
-      "model" => state.model,
-      "sample_rate" => 8000
+      "type" => "config",
+      "data" => %{
+        "language_code" => state.language_code,
+        "speaker" => state.speaker,
+        "output_audio_codec" => "mulaw",
+        "speech_sample_rate" => 8000
+      }
     }
 
-    msg = {:text, Jason.encode!(init_payload)}
-    {:reply, msg, state}
+    send(self(), {:send_initial_config, init_payload})
+    {:ok, state}
+  end
+
+  def handle_info({:send_initial_config, payload}, state) do
+    {:reply, {:text, Jason.encode!(payload)}, state}
+  end
+
+  def handle_info(:flush, state) do
+    {:reply, {:text, Jason.encode!(%{"type" => "flush"})}, state}
   end
 
   @impl true
   def handle_cast({:stream_text, text, continue?}, state) do
-    payload = %{
-      "text" => text,
-      "flush" => not continue?
-    }
+    frame = if text == "" and not continue? do
+      %{"type" => "flush"}
+    else
+      %{"type" => "text", "data" => %{"text" => text}}
+    end
 
-    case Jason.encode(payload) do
-      {:ok, json} ->
-        {:reply, {:text, json}, state}
-
+    with {:ok, json} <- Jason.encode(frame) do
+      if not continue?, do: send(self(), :flush)
+      {:reply, {:text, json}, state}
+    else
       {:error, err} ->
         Logger.error("[SarvamTTS:#{state.call_id}] JSON encode error: #{inspect(err)}")
         {:ok, state}
     end
+
   end
 
   @impl true
   def handle_cast(:abort_generation, state) do
     Logger.debug("[SarvamTTS:#{state.call_id}] Aborting in-flight Sarvam TTS generation")
-    reset_payload = %{"text" => "", "flush" => true}
-    {:reply, {:text, Jason.encode!(reset_payload)}, state}
+    flush_payload = %{"type" => "flush"}
+    {:reply, {:text, Jason.encode!(flush_payload)}, state}
   end
 
   @impl true
   def handle_frame({:text, msg}, state) do
     case Jason.decode(msg) do
-      {:ok, %{"audio" => base64_audio}} when is_binary(base64_audio) and base64_audio != "" ->
+      {:ok, %{"type" => "audio", "data" => %{"audio" => base64_audio}}}
+      when is_binary(base64_audio) and base64_audio != "" ->
         case Base.decode64(base64_audio) do
-          {:ok, raw_pcm} ->
-            mulaw = G711.encode_mulaw(raw_pcm)
-            send(state.session_pid, {:tts_audio_chunk, mulaw})
-            {:ok, state}
-
-          :error ->
-            {:ok, state}
+          {:ok, mulaw} -> send(state.session_pid, {:tts_audio_chunk, mulaw})
+          :error -> Logger.warning("[SarvamTTS:#{state.call_id}] Invalid base64 audio chunk")
         end
+        {:ok, state}
 
-      {:ok, %{"is_final" => true}} ->
+      {:ok, %{"type" => "event", "data" => %{"event_type" => "final"}}} ->
         send(state.session_pid, {:tts_turn_completed, state.call_id})
+        {:ok, state}
+
+      {:ok, %{"type" => "error", "data" => error}} ->
+        Logger.warning("[SarvamTTS:#{state.call_id}] Sarvam error: #{inspect(error)}")
         {:ok, state}
 
       {:ok, _} ->
@@ -142,8 +153,7 @@ defmodule EVoiceKit.Clients.SarvamTTS do
 
   @impl true
   def handle_frame({:binary, raw_pcm}, state) do
-    mulaw = G711.encode_mulaw(raw_pcm)
-    send(state.session_pid, {:tts_audio_chunk, mulaw})
+    send(state.session_pid, {:tts_audio_chunk, raw_pcm})
     {:ok, state}
   end
 

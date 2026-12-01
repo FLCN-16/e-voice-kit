@@ -80,11 +80,12 @@ app_config = [
 
   # 9. Sarvam AI (Indic STT & TTS)
   sarvam_api_key: System.get_env("SARVAM_API_KEY"),
-  sarvam_stt_model: System.get_env("SARVAM_STT_MODEL", "saaras:v2"),
+  sarvam_llm_model: System.get_env("SARVAM_LLM_MODEL", "sarvam-105b"),
+  sarvam_stt_model: System.get_env("SARVAM_STT_MODEL", "saaras:v4"),
   sarvam_stt_language: System.get_env("SARVAM_STT_LANGUAGE", "hi-IN"),
-  sarvam_tts_model: System.get_env("SARVAM_TTS_MODEL", "bulbul:v2"),
+  sarvam_tts_model: System.get_env("SARVAM_TTS_MODEL", "bulbul:v3"),
   sarvam_tts_language: System.get_env("SARVAM_TTS_LANGUAGE", "hi-IN"),
-  sarvam_tts_speaker: System.get_env("SARVAM_TTS_SPEAKER", "meera")
+  sarvam_tts_speaker: System.get_env("SARVAM_TTS_SPEAKER", "simran")
 ]
 
 # Set primary config for :e_voice_kit
