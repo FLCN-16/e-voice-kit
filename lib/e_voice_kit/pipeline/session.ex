@@ -147,9 +147,9 @@ defmodule EVoiceKit.Pipeline.Session do
       end
 
     # Speak initial greeting if configured
-    greeting = opts[:greeting] || opts["greeting"]
+    greeting = Keyword.get(opts, :greeting)
     greeting_text = if is_nil(greeting), do: nil, else: to_string(greeting)
-    goodbye = opts[:goodbye] || opts["goodbye"]
+    goodbye = Keyword.get(opts, :goodbye)
     goodbye_text = if is_nil(goodbye), do: nil, else: to_string(goodbye)
 
     if greeting_text && String.trim(greeting_text) != "" and tts_handle do
