@@ -24,6 +24,16 @@ defmodule EVoiceKit.Clients.HTTPAgentTest do
     assert_receive {:brain_action, :transfer, %{"target" => "+15550000000"}}
   end
 
+  test "routes the agent's complete goodbye text without modifying it" do
+    state = %HTTPAgent{session_pid: self(), call_id: "call-1", active_turn_id: 1}
+    text = "Goodbye, Rishabh!"
+
+    assert {:noreply, ^state} =
+             HTTPAgent.handle_info({:http_agent_event, 1, {"goodbye", %{"text" => text}}}, state)
+
+    assert_receive {:brain_goodbye, ^text}
+  end
+
   test "decodes a JSON SSE event with an explicit event name" do
     assert {:ok, "token", %{"text" => "Hello there."}} =
              HTTPAgent.decode_sse_event(~s({"text":"Hello there."}), "token")

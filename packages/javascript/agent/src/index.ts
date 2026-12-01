@@ -14,11 +14,12 @@ export interface AgentTurnRequest {
   caller_number?: string;
   dialed_number?: string;
   context?: unknown;
+  metadata?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
 export type AgentEvent =
-  | { event: "token" | "filler" | "greeting"; text: string }
+  | { event: "token" | "filler" | "greeting" | "goodbye"; text: string }
   | { event: "turn_complete" }
   | { event: "action"; action: string; payload?: Record<string, unknown> }
   | { event: "reconfigure"; [key: string]: unknown }
@@ -45,7 +46,7 @@ export interface AgentHandlerOptions {
   path?: string;
 }
 
-const EVENT_NAMES = new Set(["token", "filler", "greeting", "turn_complete", "action", "reconfigure", "end_call", "error"]);
+const EVENT_NAMES = new Set(["token", "filler", "greeting", "goodbye", "turn_complete", "action", "reconfigure", "end_call", "error"]);
 
 /** Encode one E-Voice-Kit HTTP-agent event as a Server-Sent Event frame. */
 export function encodeAgentEvent(event: AgentEvent): string {

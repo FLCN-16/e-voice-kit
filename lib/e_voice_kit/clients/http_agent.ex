@@ -3,8 +3,8 @@ defmodule EVoiceKit.Clients.HTTPAgent do
   Per-call HTTP/SSE bridge to an external conversational agent.
 
   Each completed user turn is POSTed to the configured agent endpoint. The response
-  is an SSE stream containing JSON events such as `token`, `filler`, `turn_complete`,
-  `action`, `reconfigure`, or `end_call`. Stopping the active task closes the HTTP
+  is an SSE stream containing JSON events such as `token`, `filler`, `goodbye`,
+  `turn_complete`, `action`, `reconfigure`, or `end_call`. Stopping the active task closes the HTTP
   stream, allowing an agent service to cancel its upstream model generation.
   """
 
@@ -57,6 +57,7 @@ defmodule EVoiceKit.Clients.HTTPAgent do
       "timestamp" => System.system_time(:millisecond),
       "tenant_id" => option(state.opts, :tenant_id),
       "assistant_id" => option(state.opts, :assistant_id),
+      "metadata" => option(state.opts, :session_metadata) || option(state.opts, :metadata),
       "caller_number" => option(state.opts, :caller_number),
       "dialed_number" => option(state.opts, :dialed_number),
       "context" => option(state.opts, :agent_context)
@@ -135,6 +136,11 @@ defmodule EVoiceKit.Clients.HTTPAgent do
 
   defp dispatch_event(state, "greeting", %{"text" => text}) when is_binary(text) do
     send(state.session_pid, {:brain_greeting, text})
+    state
+  end
+
+  defp dispatch_event(state, "goodbye", %{"text" => text}) when is_binary(text) do
+    send(state.session_pid, {:brain_goodbye, text})
     state
   end
 
@@ -299,5 +305,10 @@ defmodule EVoiceKit.Clients.HTTPAgent do
     send(state.session_pid, {:brain_agent_error, reason})
   end
 
-  defp option(opts, key), do: Keyword.get(opts, key) || Keyword.get(opts, Atom.to_string(key))
+  defp option(opts, key) do
+    Keyword.get(opts, key) ||
+      Enum.find_value(opts, fn {option_key, value} ->
+        if option_key == Atom.to_string(key), do: value
+      end)
+  end
 end

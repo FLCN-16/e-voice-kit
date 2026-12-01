@@ -41,7 +41,8 @@ Each completed turn produces a request similar to:
   "tenant_id": "tenant_acme",
   "assistant_id": "billing_assistant",
   "caller_number": "+15551234567",
-  "dialed_number": "+15557654321"
+  "dialed_number": "+15557654321",
+  "metadata": {"user_name":"Maya Chen","assistant_name":"Ava"}
 }
 ```
 
@@ -70,13 +71,16 @@ Supported events:
 | `token` | `text` | Sends streamed assistant text to TTS |
 | `filler` | `text` | Speaks an immediate filler phrase |
 | `greeting` | `text` | Speaks a greeting |
+| `goodbye` | `text` | Speaks the goodbye, then ends the call |
 | `turn_complete` | none | Marks the agent turn complete |
 | `action` | `action`, optional `payload` | Routes `hangup` and `transfer` to the telephony session; other actions are logged |
 | `reconfigure` | supported call config fields | Applies the session's existing reconfiguration behavior |
-| `end_call` | none | Hangs up the telephony call |
+| `end_call` | none | Speaks the configured optional goodbye, then hangs up |
 | `error` | `message` or `error` | Logs the agent error |
 
 The event name can be provided as the SSE `event:` name or as JSON `event`; a JSON event name takes precedence. Every event's `data:` must be a JSON object. The response must use HTTP 2xx. E-Voice-Kit sends `turn_complete` after the stream ends if the agent did not send one.
+
+Set complete `greeting` and optional `goodbye` strings in the per-call session configuration; E-Voice-Kit speaks them as provided and does not interpolate names. Pass arbitrary per-session details in `:session_metadata`; they are forwarded unchanged in `turn.metadata`. If no goodbye is configured, an `end_call` event hangs up immediately.
 
 ## Cancellation and errors
 

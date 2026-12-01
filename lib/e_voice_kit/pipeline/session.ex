@@ -21,6 +21,11 @@ defmodule EVoiceKit.Pipeline.Session do
             brain_pid: nil,
             brain_module: nil,
             agent_pid: nil,
+            goodbye_message: nil,
+            end_after_tts?: false,
+            goodbye_audio_bytes: 0,
+            goodbye_mark_name: nil,
+            goodbye_timer: nil,
             buffer: nil,
             status: :listening, # :listening | :speaking | :thinking | :ended
             start_time: nil,
@@ -77,6 +82,7 @@ defmodule EVoiceKit.Pipeline.Session do
       :agent_headers,
       :agent_query_params,
       :agent_context,
+      :session_metadata,
       :agent_url,
       :brain_agent_url,
       "api_key",
@@ -84,6 +90,7 @@ defmodule EVoiceKit.Pipeline.Session do
       "agent_headers",
       "agent_query_params",
       "agent_context",
+      "session_metadata",
       "agent_url",
       "brain_agent_url"
     ]
@@ -141,9 +148,13 @@ defmodule EVoiceKit.Pipeline.Session do
 
     # Speak initial greeting if configured
     greeting = opts[:greeting] || opts["greeting"]
-    if greeting && String.trim(to_string(greeting)) != "" and tts_handle do
-      Logger.info("[Session:#{call_id}] Speaking initial greeting: #{inspect(greeting)}")
-      TTSStreamer.stream_text(tts_handle, to_string(greeting), false)
+    greeting_text = if is_nil(greeting), do: nil, else: to_string(greeting)
+    goodbye = opts[:goodbye] || opts["goodbye"]
+    goodbye_text = if is_nil(goodbye), do: nil, else: to_string(goodbye)
+
+    if greeting_text && String.trim(greeting_text) != "" and tts_handle do
+      Logger.info("[Session:#{call_id}] Speaking initial greeting")
+      TTSStreamer.stream_text(tts_handle, greeting_text, false)
     end
 
     state = %__MODULE__{
@@ -155,8 +166,9 @@ defmodule EVoiceKit.Pipeline.Session do
       brain_pid: brain_pid,
       brain_module: brain_module,
       agent_pid: agent_pid,
+      goodbye_message: goodbye_text,
       buffer: Buffer.new(160),
-      status: if(greeting && greeting != "", do: :speaking, else: :listening),
+      status: if(greeting_text && String.trim(greeting_text) != "", do: :speaking, else: :listening),
       start_time: System.monotonic_time(:millisecond),
       turns_count: 0,
       config: opts
@@ -196,7 +208,11 @@ defmodule EVoiceKit.Pipeline.Session do
       # 4. Flush local audio buffer
       flushed_buffer = Buffer.flush(state.buffer)
 
-      {:noreply, %{state | status: :listening, buffer: flushed_buffer}}
+      cancel_goodbye_timer(state.goodbye_timer)
+
+      {:noreply,
+       %{state | status: :listening, buffer: flushed_buffer, end_after_tts?: false,
+         goodbye_audio_bytes: 0, goodbye_mark_name: nil, goodbye_timer: nil}}
     else
       {:noreply, state}
     end
@@ -236,8 +252,9 @@ defmodule EVoiceKit.Pipeline.Session do
     greeting = config["greeting"] || config[:greeting]
 
     if greeting && String.trim(to_string(greeting)) != "" do
-      Logger.info("[Session:#{state.call_id}] Speaking initial assistant greeting: #{inspect(greeting)}")
-      TTSStreamer.stream_text(state.tts_handle, greeting, false)
+      greeting_text = to_string(greeting)
+      Logger.info("[Session:#{state.call_id}] Speaking initial assistant greeting")
+      TTSStreamer.stream_text(state.tts_handle, greeting_text, false)
       {:noreply, %{state | status: :speaking}}
     else
       {:noreply, state}
@@ -247,7 +264,8 @@ defmodule EVoiceKit.Pipeline.Session do
   # Explicit Greeting Message from Brain
   @impl true
   def handle_info({:brain_greeting, greeting_text}, state) do
-    Logger.info("[Session:#{state.call_id}] Speaking greeting: #{inspect(greeting_text)}")
+    greeting_text = to_string(greeting_text)
+    Logger.info("[Session:#{state.call_id}] Speaking greeting")
     TTSStreamer.stream_text(state.tts_handle, greeting_text, false)
     {:noreply, %{state | status: :speaking}}
   end
@@ -288,11 +306,30 @@ defmodule EVoiceKit.Pipeline.Session do
       send(state.transport_pid, {:send_audio, mulaw_chunk})
     end
 
-    {:noreply, state}
+    updated_state =
+      if state.end_after_tts? do
+        %{state | goodbye_audio_bytes: state.goodbye_audio_bytes + byte_size(mulaw_chunk)}
+      else
+        state
+      end
+
+    {:noreply, updated_state}
   end
 
   # TTS Playback Finished for Turn
   @impl true
+  def handle_info({:tts_turn_completed, _call_id}, %{end_after_tts?: true} = state) do
+    if state.goodbye_audio_bytes == 0 do
+      hangup_now(state)
+    else
+      mark_name = "goodbye-#{state.call_id}-#{System.unique_integer([:positive])}"
+      playback_timeout = div(state.goodbye_audio_bytes * 1000, 8000) + 1_500
+      timer = Process.send_after(self(), {:goodbye_playout_timeout, mark_name}, playback_timeout)
+      send(state.transport_pid, {:send_mark, mark_name})
+      {:noreply, %{state | goodbye_mark_name: mark_name, goodbye_timer: timer}}
+    end
+  end
+
   def handle_info({:tts_turn_completed, _call_id}, state) do
     Logger.debug("[Session:#{state.call_id}] TTS completed playback for turn")
     {:noreply, %{state | status: :listening}}
@@ -302,16 +339,20 @@ defmodule EVoiceKit.Pipeline.Session do
   @impl true
   def handle_info(:brain_end_call, state) do
     Logger.info("[Session:#{state.call_id}] Brain requested call termination")
-    send(state.transport_pid, :hangup)
-    {:stop, :normal, state}
+    speak_goodbye_or_hangup(state)
+  end
+
+  @impl true
+  def handle_info({:brain_goodbye, goodbye_text}, state) do
+    Logger.info("[Session:#{state.call_id}] Brain supplied a goodbye message")
+    speak_goodbye_or_hangup(%{state | goodbye_message: to_string(goodbye_text)})
   end
 
   # Action Requested by Brain / Agent (Transfer, Hangup, Custom Tool Action)
   @impl true
   def handle_info({:brain_action, :hangup, _payload}, state) do
     Logger.info("[Session:#{state.call_id}] Brain requested call termination")
-    send(state.transport_pid, :hangup)
-    {:stop, :normal, state}
+    speak_goodbye_or_hangup(state)
   end
 
   @impl true
@@ -349,9 +390,20 @@ defmodule EVoiceKit.Pipeline.Session do
 
   # Telephony Playback Mark Synchronizer (Caller Handset Playout Complete)
   @impl true
+  def handle_info({:carrier_mark, mark_name}, %{goodbye_mark_name: mark_name} = state) do
+    cancel_goodbye_timer(state.goodbye_timer)
+    hangup_now(state)
+  end
+
   def handle_info({:carrier_mark, mark_name}, state) do
     Logger.debug("[Session:#{state.call_id}] Telephony playout completed for mark: #{mark_name}")
     {:noreply, %{state | status: :listening}}
+  end
+
+  @impl true
+  def handle_info({:goodbye_playout_timeout, mark_name}, %{goodbye_mark_name: mark_name} = state) do
+    Logger.debug("[Session:#{state.call_id}] Goodbye playback mark timed out; ending call")
+    hangup_now(%{state | goodbye_timer: nil})
   end
 
   # STT Silence Endpointing Detected (Speech Ended)
@@ -461,13 +513,27 @@ defmodule EVoiceKit.Pipeline.Session do
         state.tts_handle
       end
 
+    goodbye_message =
+      if Keyword.has_key?(normalized, :goodbye) do
+        value = merged_config[:goodbye]
+        if is_nil(value), do: nil, else: to_string(value)
+      else
+        state.goodbye_message
+      end
+
     # 3. Update Native LLM Agent if LLM settings changed
     if state.agent_pid && should_update_agent?(state.config, merged_config) do
       Logger.info("[Session:#{state.call_id}] Updating Native LLM Agent config")
       LLMAgent.update_config(state.agent_pid, merged_config)
     end
 
-    %{state | stt_handle: new_stt_handle, tts_handle: new_tts_handle, config: merged_config}
+    %{
+      state
+      | stt_handle: new_stt_handle,
+        tts_handle: new_tts_handle,
+        goodbye_message: goodbye_message,
+        config: merged_config
+    }
   end
 
   defp stop_client({_mod, pid}) when is_pid(pid) do
@@ -514,6 +580,8 @@ defmodule EVoiceKit.Pipeline.Session do
       {"speaker", v}, acc -> [{:speaker, v} | acc]
       {"model_id", v}, acc -> [{:model_id, v} | acc]
       {"greeting", v}, acc -> [{:greeting, v} | acc]
+      {"goodbye", v}, acc -> [{:goodbye, v} | acc]
+      {"session_metadata", v}, acc -> [{:session_metadata, v} | acc]
       {k, v}, acc when is_atom(k) -> [{k, v} | acc]
       _other, acc -> acc
     end)
@@ -545,4 +613,28 @@ defmodule EVoiceKit.Pipeline.Session do
       _ -> String.to_atom(val)
     end
   end
+
+  defp speak_goodbye_or_hangup(state) do
+    goodbye = state.goodbye_message
+
+    if is_binary(goodbye) and String.trim(goodbye) != "" and state.tts_handle do
+      TTSStreamer.stream_text(state.tts_handle, goodbye, false)
+      {:noreply,
+       %{state | status: :speaking, end_after_tts?: true, goodbye_audio_bytes: 0,
+         goodbye_mark_name: nil, goodbye_timer: nil}}
+    else
+      send(state.transport_pid, :hangup)
+      {:stop, :normal, %{state | status: :ended}}
+    end
+  end
+
+  defp hangup_now(state) do
+    Logger.info("[Session:#{state.call_id}] Ending call after goodbye")
+    cancel_goodbye_timer(state.goodbye_timer)
+    send(state.transport_pid, :hangup)
+    {:stop, :normal, %{state | status: :ended, end_after_tts?: false, goodbye_timer: nil}}
+  end
+
+  defp cancel_goodbye_timer(nil), do: :ok
+  defp cancel_goodbye_timer(timer), do: Process.cancel_timer(timer)
 end

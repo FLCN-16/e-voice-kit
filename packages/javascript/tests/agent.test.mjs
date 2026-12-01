@@ -16,6 +16,7 @@ async function withServer(handler, run) {
 
 test("encodes supported agent events as SSE frames", () => {
   assert.equal(encodeAgentEvent({ event: "token", text: "Hello." }), 'event: token\ndata: {"event":"token","text":"Hello."}\n\n');
+  assert.match(encodeAgentEvent({ event: "goodbye", text: "Goodbye, Maya." }), /event: goodbye/);
   assert.throws(() => encodeAgentEvent({ event: "not_supported" }), /Unsupported/);
 });
 
