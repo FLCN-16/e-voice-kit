@@ -18,6 +18,7 @@ defmodule EVoiceKit.LLM.OpenAICompatible do
     cerebras: "https://api.cerebras.ai/v1/chat/completions",
     openai: "https://api.openai.com/v1/chat/completions",
     deepseek: "https://api.deepseek.com/chat/completions",
+    sarvam: "https://api.sarvam.ai/v1/chat/completions",
     ollama: "http://localhost:11434/v1/chat/completions"
   }
 
@@ -170,6 +171,7 @@ defmodule EVoiceKit.LLM.OpenAICompatible do
   defp resolve_api_key(:cerebras), do: Application.get_env(:e_voice_kit, :cerebras_api_key)
   defp resolve_api_key(:openai), do: Application.get_env(:e_voice_kit, :openai_api_key)
   defp resolve_api_key(:deepseek), do: Application.get_env(:e_voice_kit, :deepseek_api_key)
+  defp resolve_api_key(:sarvam), do: Application.get_env(:e_voice_kit, :sarvam_api_key)
   defp resolve_api_key(:ollama), do: nil
   defp resolve_api_key(_), do: nil
 
@@ -178,6 +180,7 @@ defmodule EVoiceKit.LLM.OpenAICompatible do
   defp resolve_default_model(:openai), do: Application.get_env(:e_voice_kit, :openai_model, "gpt-4o-mini")
   defp resolve_default_model(:deepseek), do: Application.get_env(:e_voice_kit, :deepseek_model, "deepseek-chat")
   defp resolve_default_model(:ollama), do: Application.get_env(:e_voice_kit, :ollama_model, "llama3.1")
+  defp resolve_default_model(:sarvam), do: Application.get_env(:e_voice_kit, :sarvam_llm_model, "sarvam-105b-conversations")
   defp resolve_default_model(_), do: "gpt-4o-mini"
 
   defp sanitize_messages(messages) do

@@ -135,8 +135,10 @@ cp .env.example .env
 
 Set your default providers:
 ```env
-DEFAULT_STT_PROVIDER=deepgram    # deepgram | assemblyai | sarvam | whisper
-DEFAULT_TTS_PROVIDER=elevenlabs  # elevenlabs | cartesia | fishaudio | sarvam | openai
+DEFAULT_STT_PROVIDER=sarvam      # deepgram | assemblyai | sarvam | whisper
+DEFAULT_TTS_PROVIDER=sarvam      # elevenlabs | cartesia | fishaudio | sarvam | openai
+DEFAULT_LLM_PROVIDER=sarvam
+DEFAULT_LLM_MODEL=sarvam-105b-conversations
 ```
 
 ### Running Locally
@@ -249,10 +251,11 @@ E-Voice-Kit resolves multi-tenancy and assistant configuration across all channe
 2. **Direct SIP Trunks (RFC 3261):**
    * SIP URI matching (`sip:+18005550199@gateway.domain.com`) or custom SIP headers (`X-Tenant-Id: tenant_acme`).
 
-3. **Web / In-App Browser & WebRTC Multi-Party Rooms:**
+3. **Web / In-App Browser:**
    * Participants request a short-lived connection ticket: `POST /rtc/v1/token` with `{"room": "room_name", "identity": "user_id"}`.
-   * Connect via native WebSocket: `wss://gateway.domain.com/rtc/v1`.
-   * Signaling and DataChannels use the 28-byte `EVK1` binary envelope with directional Brotli, Gzip, and Zstandard compression.
+   * Room signaling and events use `wss://gateway.domain.com/rtc/v1`; audio and video media use WebRTC RTP/ICE/SRTP.
+   * The Elixir pipeline forwards incoming audio to Sarvam STT and does not send video into transcription.
+   * Set `DEFAULT_STT_PROVIDER=sarvam`, `DEFAULT_LLM_PROVIDER=sarvam`, and `DEFAULT_TTS_PROVIDER=sarvam` to run the native Sarvam voice pipeline without the external brain bridge.
    * An interactive test client is available in [`test/fixtures/browser_client.html`](test/fixtures/browser_client.html).
 
 4. **External Brain Bridge Handshake:**
@@ -261,7 +264,7 @@ E-Voice-Kit resolves multi-tenancy and assistant configuration across all channe
 
 ### JavaScript browser SDK
 
-The TypeScript modules are in [`packages/javascript`](packages/javascript/README.md): browser clients `@e-voice-kit/client`, `@e-voice-kit/react`, and `@e-voice-kit/vue`, plus Node endpoint helper `@e-voice-kit/agent` for implementing a compatible HTTP/SSE agent service. Browser applications obtain short-lived participant tokens from their own backend, then use the client module to join a room and publish/subscribe audio. The SDK follows the signaling operations currently implemented by the server and marks protocol features that are reserved but not yet supported.
+The TypeScript modules are in [`packages/javascript`](packages/javascript/README.md): browser clients `@e-voice-kit/client`, `@e-voice-kit/react`, `@e-voice-kit/vue`, and `@e-voice-kit/solid` (SolidJS 2.0), plus Node endpoint helper `@e-voice-kit/agent` for implementing a compatible HTTP/SSE agent service. A runnable [SolidJS 2.0 web example](examples/solid-web/README.md) uses the core client package. Browser applications obtain short-lived participant tokens from their own backend, use the client for EVK1 room signaling, and send audio/video media over WebRTC. The Sarvam voice pipeline processes only received audio tracks.
 
 ---
 

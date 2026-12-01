@@ -289,6 +289,15 @@ defmodule EVoiceKit.Pipeline.Session do
   @impl true
   def handle_info(:brain_turn_complete, state) do
     Logger.debug("[Session:#{state.call_id}] Brain turn complete")
+
+    case state.tts_handle do
+      {EVoiceKit.Clients.SarvamTTS, _pid} ->
+        TTSStreamer.stream_text(state.tts_handle, "", false)
+
+      _ ->
+        :ok
+    end
+
     {:noreply, state}
   end
 

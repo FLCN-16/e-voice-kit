@@ -1,0 +1,14 @@
+{
+  "name": "@e-voice-kit/solid",
+  "version": "0.1.0",
+  "description": "SolidJS 2.0 integration for E-Voice-Kit browser client",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "engines": { "node": ">=22.6" },
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist"],
+  "dependencies": { "@e-voice-kit/client": "^0.1.0" },
+  "peerDependencies": { "solid-js": ">=2.0.0 <3" },
+  "scripts": { "build": "tsc -p tsconfig.json" }
+}

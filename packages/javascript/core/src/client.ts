@@ -26,7 +26,7 @@ export const SERVER_CAPABILITIES = Object.freeze({
   signalingHandshake: true, roomJoinLeave: true, ping: true, sdpOfferAnswer: true,
   trickleIce: true, publishAudioTrack: true, subscribeSingleAudioTrack: true,
   unpublishTrack: false, unsubscribeTrack: false, dataPackets: false,
-  participantPresenceEvents: false, videoTracks: false
+  participantPresenceEvents: false, videoTracks: true
 });
 
 function signalingUrl(endpoint: string, token: string): string {
@@ -38,7 +38,7 @@ function signalingUrl(endpoint: string, token: string): string {
   return url.toString();
 }
 
-/** Browser signaling and WebRTC client for an E-Voice-Kit deployment. */
+/** Browser signaling and WebRTC media client for an E-Voice-Kit deployment. */
 export class EVoiceKitClient {
   readonly endpoint: string;
   readonly tokenProvider: ClientOptions["tokenProvider"];
@@ -193,25 +193,67 @@ export class EVoiceKitClient {
   }
 
   async publishMicrophone({ constraints = { audio: true } }: { constraints?: MediaStreamConstraints } = {}): Promise<MediaStream> {
-    if (this.state !== "connected") throw new Error("Join a room before publishing audio");
-    if (!this.PeerConnectionImpl || !globalThis.navigator?.mediaDevices?.getUserMedia) throw new Error("WebRTC microphone capture is unavailable in this environment");
-    if (this.pc) throw new Error("A PeerConnection is already active");
+    if (!globalThis.navigator?.mediaDevices?.getUserMedia) throw new Error("Microphone capture is unavailable in this environment");
     const stream = await globalThis.navigator.mediaDevices.getUserMedia(constraints);
-    this.localStream = stream;
+    try { return await this.publishMediaStream(stream); }
+    catch (error) { stream.getTracks().forEach(track => track.stop()); throw error; }
+  }
+
+  /** Publishes audio and video tracks over the room's WebRTC PeerConnection. */
+  async publishMediaStream(stream: MediaStream): Promise<MediaStream> {
+    if (this.state !== "connected") throw new Error("Join a room before publishing media");
+    if (!this.PeerConnectionImpl) throw new Error("WebRTC is unavailable in this environment");
+    if (this.pc) throw new Error("A PeerConnection is already active");
+    const tracks = stream.getTracks().sort((left, right) => left.kind === right.kind ? 0 : left.kind === "audio" ? -1 : 1);
+    if (tracks.length === 0) throw new Error("The media stream has no tracks to publish");
     const pc = this.pc = new this.PeerConnectionImpl(this.rtcConfiguration);
     pc.onicecandidate = ({ candidate }) => {
-      if (candidate && this.ws?.readyState === 1) this.send(TYPES.trickleIce, { type: "ice_candidate", candidate: candidate.candidate, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex });
+      if (candidate && this.ws?.readyState === 1) {
+        this.send(TYPES.trickleIce, { type: "ice_candidate", candidate: candidate.candidate,
+          sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex });
+      }
     };
-    pc.ontrack = (event) => this.emit("track", event);
+    pc.ontrack = event => this.emit("track", event);
     pc.onconnectionstatechange = () => this.emit("connectionState", pc.connectionState);
-    stream.getTracks().forEach(track => pc.addTrack(track, stream));
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    const response = await this.request(TYPES.sdpOffer, { type: "sdp_offer", sdp: offer.sdp }, TYPES.sdpAnswer);
-    await pc.setRemoteDescription({ type: "answer", sdp: response.sdp });
-    const published = await this.publishTrack({ kind: "audio", source: "microphone" });
-    this.emit("published", published);
-    return stream;
+
+    try {
+      for (const track of tracks) {
+        const sender = pc.addTrack(track, stream);
+        if (track.kind === "audio") {
+          const transceiver = pc.getTransceivers().find(item => item.sender === sender);
+          const pcmu = RTCRtpSender.getCapabilities("audio")?.codecs
+            .filter(codec => codec.mimeType.toLowerCase() === "audio/pcmu") ?? [];
+          if (pcmu.length === 0 || !transceiver?.setCodecPreferences) {
+            throw new Error("This browser does not support selecting PCMU for the Sarvam audio pipeline");
+          }
+          transceiver.setCodecPreferences(pcmu);
+        }
+      }
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      const response = await this.request(TYPES.sdpOffer, { type: "sdp_offer", sdp: offer.sdp }, TYPES.sdpAnswer);
+      await pc.setRemoteDescription({ type: "answer", sdp: response.sdp });
+      const published = await Promise.all(tracks.map(track => this.publishTrack({
+        kind: track.kind,
+        source: track.kind === "audio" ? "microphone" : "camera",
+        payload_type: track.kind === "audio" ? 0 : 96
+      })));
+      this.localStream = new MediaStream(tracks);
+      this.emit("published", published);
+      return this.localStream;
+    } catch (error) {
+      pc.close();
+      this.pc = null;
+      throw error;
+    }
+  }
+
+  async publishVideo({ constraints = { video: true, audio: true } }: { constraints?: MediaStreamConstraints } = {}): Promise<MediaStream> {
+    if (!globalThis.navigator?.mediaDevices?.getUserMedia) throw new Error("Camera capture is unavailable in this environment");
+    const stream = await globalThis.navigator.mediaDevices.getUserMedia(constraints);
+    try { return await this.publishMediaStream(stream); }
+    catch (error) { stream.getTracks().forEach(track => track.stop()); throw error; }
   }
 
   async publishTrack({ kind = "audio", source = "microphone", payload_type, ssrc }: { kind?: string; source?: string; payload_type?: number; ssrc?: number } = {}): Promise<any> {

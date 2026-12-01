@@ -15,6 +15,10 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
     :route_table,
     :session_pid,
     :pc,
+    audio_queue: nil,
+    audio_sequence: 0,
+    audio_timestamp: 0,
+    audio_timer: nil,
     connection_state: :new,
     ice_state: :new,
     tracks: %{},
@@ -39,6 +43,11 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
   def send_rtp(owner_pid, track_sid, rtp_packet),
     do: GenServer.cast(owner_pid, {:send_rtp, track_sid, rtp_packet})
 
+  def send_audio(owner_pid, mulaw) when is_binary(mulaw),
+    do: GenServer.cast(owner_pid, {:send_audio, mulaw})
+
+  def clear_audio(owner_pid), do: GenServer.cast(owner_pid, :clear_audio)
+
   def get_stats(owner_pid), do: GenServer.call(owner_pid, :get_stats)
 
   @impl true
@@ -59,6 +68,7 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
          route_table: route_table,
          session_pid: Keyword.get(opts, :session_pid),
          pc: pc,
+         audio_queue: :queue.new(),
          outgoing_track_ids: outgoing_track_ids
        }}
     end
@@ -167,6 +177,12 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
 
   @impl true
   def handle_info({:ex_webrtc, _pc, {:rtp, track_id, _rid, packet}}, state) do
+    case {Map.get(state.tracks, track_id), Map.get(packet, :payload)} do
+      {%{kind: :audio}, payload} when is_binary(payload) and is_pid(state.session_pid) ->
+        send(state.session_pid, {:caller_audio, payload})
+      _ -> :ok
+    end
+
     case Map.fetch(state.inbound_track_ids, track_id) do
       {:ok, app_track_sid} ->
         if is_reference(state.route_table) do
@@ -195,7 +211,7 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
 
   @impl true
   def handle_info({:ex_webrtc, _pc, {:connection_state_change, connection_state}}, state),
-    do: {:noreply, %{state | connection_state: connection_state}}
+    do: notify_connection_state(state, connection_state)
 
   @impl true
   def handle_info({:ex_webrtc, _pc, {:track, track}}, state) do
@@ -221,6 +237,23 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
   end
 
   @impl true
+  def handle_info(:send_next_audio_packet, state) do
+    case :queue.out(state.audio_queue) do
+      {{:value, packet}, queue} ->
+        case state.outgoing_track_ids do
+          [sender_track_id | _] when not is_nil(state.pc) ->
+            apply(ExWebRTC.PeerConnection, :send_rtp, [state.pc, sender_track_id, packet])
+          _ -> :ok
+        end
+
+        timer = if :queue.is_empty(queue), do: nil, else: Process.send_after(self(), :send_next_audio_packet, 20)
+        {:noreply, %{state | audio_queue: queue, packets_sent: state.packets_sent + 1, audio_timer: timer}}
+
+      {:empty, _queue} ->
+        {:noreply, %{state | audio_timer: nil}}
+    end
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
@@ -235,11 +268,44 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
     end
   end
 
+  def handle_cast({:send_audio, mulaw}, state) do
+    {packets, seq, timestamp} = packetize_mulaw(mulaw, state.audio_sequence, state.audio_timestamp)
+    queue = Enum.reduce(packets, state.audio_queue, &:queue.in(&1, &2))
+    was_empty = :queue.is_empty(state.audio_queue)
+    state = %{state | audio_queue: queue, audio_sequence: seq, audio_timestamp: timestamp}
+    if was_empty and not :queue.is_empty(queue) and is_nil(state.audio_timer) do
+      send(self(), :send_next_audio_packet)
+      {:noreply, state}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_cast(:clear_audio, state) do
+    if state.audio_timer, do: Process.cancel_timer(state.audio_timer)
+    {:noreply, %{state | audio_queue: :queue.new(), audio_timer: nil}}
+  end
+
   defp start_peer_connection_if_available(opts) do
     if Code.ensure_loaded?(ExWebRTC.PeerConnection) and
          function_exported?(ExWebRTC.PeerConnection, :start_link, 1) do
+      pcmu = %ExWebRTC.RTPCodecParameters{
+        payload_type: 0,
+        mime_type: "audio/PCMU",
+        clock_rate: 8000,
+        channels: 1
+      }
+
+      vp8 = %ExWebRTC.RTPCodecParameters{
+        payload_type: 96,
+        mime_type: "video/VP8",
+        clock_rate: 90_000
+      }
+
       pc_opts = [
-        ice_servers: Keyword.get(opts, :ice_servers, [%{urls: "stun:stun.l.google.com:19302"}])
+        ice_servers: Keyword.get(opts, :ice_servers, [%{urls: "stun:stun.l.google.com:19302"}]),
+        audio_codecs: [pcmu],
+        video_codecs: [vp8]
       ]
 
       case apply(ExWebRTC.PeerConnection, :start_link, [pc_opts]) do
@@ -266,6 +332,27 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
     error ->
       Logger.error("Unable to initialize ExWebRTC PeerConnection: #{inspect(error)}")
       {nil, []}
+  end
+
+  defp notify_connection_state(state, connection_state) do
+    if connection_state == :connected and is_pid(state.session_pid),
+      do: send(state.session_pid, :rtc_media_ready)
+
+    {:noreply, %{state | connection_state: connection_state}}
+  end
+
+  defp packetize_mulaw(audio, seq, timestamp), do: packetize_mulaw(audio, seq, timestamp, [])
+  defp packetize_mulaw(<<>>, seq, timestamp, packets), do: {Enum.reverse(packets), seq, timestamp}
+
+  defp packetize_mulaw(audio, seq, timestamp, packets) when byte_size(audio) >= 160 do
+    <<frame::binary-size(160), rest::binary>> = audio
+    packet = ExRTP.Packet.new(frame, payload_type: 0, sequence_number: seq, timestamp: timestamp, ssrc: 0)
+    packetize_mulaw(rest, rem(seq + 1, 65_536), rem(timestamp + 160, 4_294_967_296), [packet | packets])
+  end
+
+  defp packetize_mulaw(audio, seq, timestamp, packets) do
+    packet = ExRTP.Packet.new(audio, payload_type: 0, sequence_number: seq, timestamp: timestamp, ssrc: 0)
+    {Enum.reverse([packet | packets]), rem(seq + 1, 65_536), rem(timestamp + byte_size(audio), 4_294_967_296)}
   end
 
   defp generate_id(prefix),

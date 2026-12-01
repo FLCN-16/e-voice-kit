@@ -213,6 +213,8 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           case kind_str do
             "audio" -> :audio
             :audio -> :audio
+            "video" -> :video
+            :video -> :video
             _ -> nil
           end
 
@@ -231,6 +233,8 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           up_track =
             UpTrack.new(track_sid, participant_sid,
               kind: kind_atom,
+              codec: Map.get(track_params, :codec, if(kind_atom == :audio, do: :pcmu, else: :vp8)),
+              clock_rate: Map.get(track_params, :clock_rate, if(kind_atom == :audio, do: 8000, else: 90000)),
               ssrc: Map.get(track_params, :ssrc, 0),
               payload_type: Map.get(track_params, :payload_type, 111)
             )

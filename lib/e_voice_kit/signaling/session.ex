@@ -14,6 +14,7 @@ defmodule EVoiceKit.Signaling.Session do
   alias EVoiceKit.Rooms.{Registry, RoomCoordinator, RoomDynamicSupervisor}
   alias EVoiceKit.RTC.PeerConnectionOwner
   alias EVoiceKit.Signaling.Protocol
+  alias EVoiceKit.Pipeline.SessionSupervisor
 
   defstruct [
     :session_id,
@@ -23,11 +24,13 @@ defmodule EVoiceKit.Signaling.Session do
     :room_coordinator,
     :participant_id,
     :peer_connection_pid,
+    :pipeline_session_pid,
     :permissions,
     :subscribed_track_sid,
     state: :await_client_hello,
     negotiation: nil,
     authenticated: false,
+    media_ready?: false,
     outbound_seq: 0
   ]
 
@@ -138,6 +141,35 @@ defmodule EVoiceKit.Signaling.Session do
     {:noreply, state}
   end
 
+  def handle_info(:rtc_media_ready, %{media_ready?: false} = state) do
+    greeting = Application.get_env(:e_voice_kit, :default_greeting,
+      "Hello! Thanks for calling. How can I help you today?")
+    if is_pid(state.pipeline_session_pid) and is_binary(greeting) and String.trim(greeting) != "" do
+      send(state.pipeline_session_pid, {:brain_greeting, greeting})
+    end
+    {:noreply, %{state | media_ready?: true}}
+  end
+
+  def handle_info(:rtc_media_ready, state), do: {:noreply, state}
+
+  def handle_info({:caller_audio, mulaw}, state) do
+    if is_pid(state.pipeline_session_pid),
+      do: send(state.pipeline_session_pid, {:caller_audio, mulaw})
+    {:noreply, state}
+  end
+
+  def handle_info({:send_audio, mulaw}, state) do
+    if is_pid(state.peer_connection_pid),
+      do: PeerConnectionOwner.send_audio(state.peer_connection_pid, mulaw)
+    {:noreply, state}
+  end
+
+  def handle_info(:clear_audio, state) do
+    if is_pid(state.peer_connection_pid),
+      do: PeerConnectionOwner.clear_audio(state.peer_connection_pid)
+    {:noreply, state}
+  end
+
   @impl true
   def handle_info(_msg, state), do: {:noreply, state}
 
@@ -149,6 +181,10 @@ defmodule EVoiceKit.Signaling.Session do
 
     if is_pid(state.peer_connection_pid) and Process.alive?(state.peer_connection_pid) do
       GenServer.stop(state.peer_connection_pid, :normal)
+    end
+
+    if is_pid(state.pipeline_session_pid) and Process.alive?(state.pipeline_session_pid) do
+      SessionSupervisor.stop_session(state.pipeline_session_pid)
     end
 
     :ok
@@ -246,29 +282,48 @@ defmodule EVoiceKit.Signaling.Session do
                        session_pid: self()
                      ) do
                   {:ok, pc_pid} ->
-                    new_state = %{
-                      state
-                      | state: :connected,
-                        room_id: {tenant_id, room_name},
-                        room_coordinator: room_coord_pid,
-                        participant_id: participant.participant_sid,
-                        peer_connection_pid: pc_pid,
-                        permissions: permissions,
-                        authenticated: true
-                    }
+                    call_id = "rtc_" <> state.session_id
+                    pipeline_opts = [
+                      call_id: call_id,
+                      transport_pid: self(),
+                      brain_mode: :native,
+                      stt_provider: :sarvam,
+                      tts_provider: :sarvam,
+                      llm_provider: :sarvam
+                    ]
 
-                    join_response = %{
-                      "type" => "join_room_response",
-                      "room" => room_name,
-                      "tenant_id" => tenant_id,
-                      "participant_id" => participant.participant_sid,
-                      "session_id" => state.session_id,
-                      "status" => "joined",
-                      "permissions" => permissions
-                    }
+                    case SessionSupervisor.start_session(pipeline_opts) do
+                      {:ok, pipeline_pid} ->
+                        new_state = %{
+                          state
+                          | state: :connected,
+                            room_id: {tenant_id, room_name},
+                            room_coordinator: room_coord_pid,
+                            participant_id: participant.participant_sid,
+                            peer_connection_pid: pc_pid,
+                            pipeline_session_pid: pipeline_pid,
+                            permissions: permissions,
+                            authenticated: true
+                        }
 
-                    {:ok, resp_bin} = encode_outbound(new_state, :join_room_response, join_response, req_id)
-                    {:reply, {:ok, [resp_bin]}, new_state}
+                        join_response = %{
+                          "type" => "join_room_response",
+                          "room" => room_name,
+                          "tenant_id" => tenant_id,
+                          "participant_id" => participant.participant_sid,
+                          "session_id" => state.session_id,
+                          "status" => "joined",
+                          "permissions" => permissions
+                        }
+
+                        {:ok, resp_bin} = encode_outbound(new_state, :join_room_response, join_response, req_id)
+                        {:reply, {:ok, [resp_bin]}, new_state}
+
+                      {:error, reason} ->
+                        GenServer.stop(pc_pid, :normal)
+                        RoomCoordinator.leave_participant(room_coord_pid, participant.participant_sid)
+                        reject_join(state, req_id, {:voice_pipeline_start_failed, reason})
+                    end
 
                   {:error, reason} ->
                     RoomCoordinator.leave_participant(room_coord_pid, participant.participant_sid)
@@ -339,7 +394,9 @@ defmodule EVoiceKit.Signaling.Session do
       track_params = %{
         kind: payload["kind"] || "audio",
         source: payload["source"] || "microphone",
-        payload_type: payload["payload_type"] || 111,
+        codec: if((payload["kind"] || "audio") == "audio", do: :pcmu, else: :vp8),
+        clock_rate: if((payload["kind"] || "audio") == "audio", do: 8000, else: 90000),
+        payload_type: payload["payload_type"] || if((payload["kind"] || "audio") == "audio", do: 0, else: 96),
         ssrc: payload["ssrc"] || 0
       }
 
@@ -416,7 +473,9 @@ defmodule EVoiceKit.Signaling.Session do
       RoomCoordinator.leave_participant(state.room_coordinator, state.participant_id)
     end
 
-    new_state = %{state | state: :closed, room_id: nil, room_coordinator: nil, subscribed_track_sid: nil}
+    if is_pid(state.pipeline_session_pid), do: SessionSupervisor.stop_session(state.pipeline_session_pid)
+
+    new_state = %{state | state: :closed, room_id: nil, room_coordinator: nil, subscribed_track_sid: nil, pipeline_session_pid: nil}
     resp = %{"type" => "left_room", "status" => "ok"}
     {:ok, resp_bin} = encode_outbound(new_state, :leave_room, resp, req_id)
     {:reply, {:ok, [resp_bin]}, new_state}
