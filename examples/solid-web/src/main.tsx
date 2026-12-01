@@ -1,7 +1,7 @@
 import { render } from "@solidjs/web";
 import { createSignal, onSettled } from "solid-js";
 import { useEVoiceKit } from "@e-voice-kit/solid";
-import { ArrowUpRight, Check, ChevronRight, CircleX, Headphones, Info, LogOut, Mic, Radio, Trash } from "@lucide/solid";
+import { ArrowUpRight, Check, ChevronRight, CircleX, Headphones, Info, LogOut, Radio, Trash } from "@lucide/solid";
 import "./style.css";
 
 async function requestDemoCredential() {
@@ -22,6 +22,7 @@ function App() {
   const [remoteStream, setRemoteStream] = createSignal<MediaStream | null>(null);
   const [assistantAudio, setAssistantAudio] = createSignal(false);
   const [rtcState, setRtcState] = createSignal("new");
+  const [starting, setStarting] = createSignal(false);
   let audio: HTMLAudioElement | undefined;
 
   const log = (text: string, tone = "info") => {
@@ -54,7 +55,9 @@ function App() {
 
   onSettled(() => () => off.forEach(remove => remove()));
 
-  async function connect() {
+  async function startConversation() {
+    if (starting()) return;
+    setStarting(true);
     try {
       log("Requesting a short-lived demo token…");
       const credential = await requestDemoCredential();
@@ -62,17 +65,15 @@ function App() {
       setIdentity(credential.identity);
       log(`Connecting to room ${credential.room}…`);
       await voice.connect({ room: credential.room, identity: credential.identity, token: credential.token });
-    } catch (error) {
-      log(error instanceof Error ? error.message : String(error), "error");
-    }
-  }
-
-  async function publish() {
-    try {
       await voice.publishMicrophone();
-      log("Microphone published", "success");
+      log("Microphone is live over WebRTC. Speak to the Sarvam voice agent.", "success");
     } catch (error) {
       log(error instanceof Error ? error.message : String(error), "error");
+      if (voice.state() !== "disconnected") {
+        try { await voice.leave(); } catch { /* Keep the original startup error visible. */ }
+      }
+    } finally {
+      setStarting(false);
     }
   }
 
@@ -100,13 +101,12 @@ function App() {
 
       <section class="workspace">
         <div class="panel setup-panel">
-          <div class="panel-heading"><div><span class="step">01</span><h2>Session setup</h2></div><span class="panel-kicker">ROOM CONFIGURATION</span></div>
+          <div class="panel-heading"><div><span class="step">01</span><h2>Voice agent</h2></div><span class="panel-kicker">SARVAM · NATIVE PIPELINE</span></div>
           <label>ROOM NAME<input value={room()} readOnly /></label>
           <label>PARTICIPANT IDENTITY<input value={identity()} readOnly /></label>
           <div class="actions">
-            <button class="button primary" disabled={voice.state() !== "disconnected"} onClick={connect}><ArrowUpRight size={15} aria-hidden="true" /> Join room</button>
-            <button class="button secondary" disabled={voice.state() !== "connected" || Boolean(voice.client.localStream)} onClick={publish}><Mic size={15} aria-hidden="true" /> Start voice</button>
-            <button class="button quiet" disabled={voice.state() === "disconnected"} onClick={disconnect}><LogOut size={14} aria-hidden="true" /> Leave</button>
+            <button class="button primary" disabled={starting() || voice.state() !== "disconnected"} onClick={startConversation}><ArrowUpRight size={15} aria-hidden="true" /> {starting() ? "Starting…" : "Start conversation"}</button>
+            <button class="button quiet" disabled={voice.state() === "disconnected" || starting()} onClick={disconnect}><LogOut size={14} aria-hidden="true" /> End call</button>
           </div>
           <div class="session-state"><Radio class={`state-icon ${voice.state()}`} size={14} aria-hidden="true" /><span class="state-label">{voice.state()}</span><span class="state-caption">SIGNALING STATUS</span></div>
         </div>
@@ -118,7 +118,7 @@ function App() {
             <span class="audio-caption">{assistantAudio() ? "AGENT WEBRTC AUDIO" : rtcState() === "connected" ? "WEBRTC MEDIA CONNECTED" : "WAITING FOR WEBRTC MEDIA"}</span>
           </div>
           <audio ref={audio} autoplay aria-label="Agent audio output" class="audio-output" />
-          <div class="media-note"><Info size={13} aria-hidden="true" /> Audio and video use WebRTC. Room signaling and events use WebSocket.</div>
+          <div class="media-note"><Info size={13} aria-hidden="true" /> Speak naturally. Audio uses WebRTC; the server runs Sarvam STT, LLM, and TTS.</div>
         </div>
 
         <div class="panel logs-panel">
@@ -129,7 +129,7 @@ function App() {
           </div>
         </div>
       </section>
-      <footer><span>E-VOICE-KIT</span><span>CORE CLIENT · WEBRTC MEDIA · EVK1 SIGNALING</span></footer>
+      <footer><span>E-VOICE-KIT</span><span>MIC → WEBRTC → SARVAM AGENT → WEBRTC AUDIO</span></footer>
     </main>
   );
 }

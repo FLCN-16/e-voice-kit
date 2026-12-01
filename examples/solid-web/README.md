@@ -1,6 +1,6 @@
 # SolidJS 2.0 browser example
 
-This Vite app demonstrates the `@e-voice-kit/solid` SDK in a SolidJS 2.0 interface. The Vite aliases point the SDK and its `@e-voice-kit/client` dependency at their package sources in this repository. It is configured for the public path `https://projects.thefalcon.dev/e-voice-kit/solid/` and uses the E-Voice-Kit server under `/e-voice-kit/` for token issuance and signaling.
+This Vite app demonstrates a complete native Sarvam voice-agent call in a SolidJS 2.0 interface. The Vite aliases point the SDK and its `@e-voice-kit/client` dependency at their package sources in this repository. It is configured for the public path `https://projects.thefalcon.dev/e-voice-kit/solid/` and uses the E-Voice-Kit server under `/e-voice-kit/` for token issuance and signaling.
 
 ## Run
 
@@ -9,6 +9,6 @@ npm install
 npm run dev
 ```
 
-Open `https://projects.thefalcon.dev/e-voice-kit/solid/`. It requests a short-lived credential from the host's rate-limited demo token endpoint, uses `/e-voice-kit/rtc/v1` for room signaling/events, and carries media over WebRTC. Audio and video tracks are transmitted as WebRTC media; Elixir forwards audio to Sarvam STT and does not send video into transcription. Sarvam's native LLM and TTS run in the Elixir pipeline. Use HTTPS or localhost for microphone access.
+Before opening the page, configure the Elixir server with `SARVAM_API_KEY` and the Sarvam defaults (`DEFAULT_STT_PROVIDER=sarvam`, `DEFAULT_LLM_PROVIDER=sarvam`, `DEFAULT_TTS_PROVIDER=sarvam`). The demo token endpoint must also be enabled on the host. Open `https://projects.thefalcon.dev/e-voice-kit/solid/`, click **Start conversation**, grant microphone access, and speak. The button requests a short-lived credential, joins the room, and publishes the microphone. Elixir runs Sarvam STT, LLM, and TTS; it sends the greeting and agent response back to the browser as WebRTC audio. Audio/video media use WebRTC, while the WebSocket carries signaling and events only. Use HTTPS or localhost for microphone access.
 
-The app connects to the current origin at `/rtc/v1` for room events, publishes its microphone over WebRTC, plays the agent's WebRTC audio track, and displays signaling and media events. It does not put issuer credentials in the browser.
+The app connects to `/e-voice-kit/rtc/v1`, plays the agent's WebRTC audio track, and displays signaling and media events. It does not put Sarvam or token-issuer credentials in the browser.
