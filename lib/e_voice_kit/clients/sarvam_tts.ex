@@ -31,15 +31,10 @@ defmodule EVoiceKit.Clients.SarvamTTS do
 
   @impl true
   def handle_connect(_conn, state) do
-    config = %{"type" => "config", "data" => %{
-      "language_code" => state.language_code,
-      "speaker" => state.speaker,
-      "speech_sample_rate" => 8000,
-      "output_audio_codec" => "mulaw"
-    }}
     Logger.info("[SarvamTTS:#{state.call_id}] Connected (#{state.model}, #{state.language_code}, #{state.speaker})")
+    send(self(), :send_config)
     Process.send_after(self(), :keepalive, 30_000)
-    {:reply, {:text, Jason.encode!(config)}, state}
+    {:ok, state}
   end
 
   @impl true
@@ -60,6 +55,16 @@ defmodule EVoiceKit.Clients.SarvamTTS do
   end
 
   @impl true
+  def handle_info(:send_config, state) do
+    config = %{"type" => "config", "data" => %{
+      "language_code" => state.language_code,
+      "speaker" => state.speaker,
+      "speech_sample_rate" => 8000,
+      "output_audio_codec" => "mulaw"
+    }}
+    {:reply, {:text, Jason.encode!(config)}, state}
+  end
+
   def handle_info(:flush_text, state), do: {:reply, {:text, Jason.encode!(%{"type" => "flush"})}, state}
   def handle_info(:keepalive, state) do
     Process.send_after(self(), :keepalive, 30_000)

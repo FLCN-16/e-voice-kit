@@ -103,7 +103,7 @@ defmodule EVoiceKit.Pipeline.Session do
       case STTStreamer.start_link(self(), call_id, opts) do
         {:ok, handle} -> handle
         {:error, err} ->
-          Logger.error("[Session:#{call_id}] Failed to start initial STT: #{inspect(err)}")
+          Logger.error("[Session:#{call_id}] Failed to start initial STT (#{error_kind(err)})")
           nil
       end
 
@@ -111,7 +111,7 @@ defmodule EVoiceKit.Pipeline.Session do
       case TTSStreamer.start_link(self(), call_id, opts) do
         {:ok, handle} -> handle
         {:error, err} ->
-          Logger.error("[Session:#{call_id}] Failed to start initial TTS: #{inspect(err)}")
+          Logger.error("[Session:#{call_id}] Failed to start initial TTS (#{error_kind(err)})")
           nil
       end
 
@@ -501,7 +501,7 @@ defmodule EVoiceKit.Pipeline.Session do
         case STTStreamer.start_link(self(), state.call_id, merged_config) do
           {:ok, handle} -> handle
           {:error, err} ->
-            Logger.error("[Session:#{state.call_id}] Failed to swap STT: #{inspect(err)}")
+            Logger.error("[Session:#{state.call_id}] Failed to swap STT (#{error_kind(err)})")
             state.stt_handle
         end
       else
@@ -517,7 +517,7 @@ defmodule EVoiceKit.Pipeline.Session do
         case TTSStreamer.start_link(self(), state.call_id, merged_config) do
           {:ok, handle} -> handle
           {:error, err} ->
-            Logger.error("[Session:#{state.call_id}] Failed to swap TTS: #{inspect(err)}")
+            Logger.error("[Session:#{state.call_id}] Failed to swap TTS (#{error_kind(err)})")
             state.tts_handle
         end
       else
@@ -648,4 +648,9 @@ defmodule EVoiceKit.Pipeline.Session do
 
   defp cancel_goodbye_timer(nil), do: :ok
   defp cancel_goodbye_timer(timer), do: Process.cancel_timer(timer)
+
+  defp error_kind(%{__struct__: module}), do: inspect(module)
+  defp error_kind({kind, _reason}) when is_atom(kind), do: Atom.to_string(kind)
+  defp error_kind(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp error_kind(_reason), do: "provider_start_failed"
 end
