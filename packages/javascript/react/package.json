@@ -1,0 +1,14 @@
+{
+  "name": "@e-voice-kit/react",
+  "version": "0.1.0",
+  "description": "React hooks for E-Voice-Kit browser client",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "engines": { "node": ">=22.6" },
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist"],
+  "dependencies": { "@e-voice-kit/client": "^0.1.0" },
+  "peerDependencies": { "react": ">=18" },
+  "scripts": { "build": "tsc -p tsconfig.json" }
+}

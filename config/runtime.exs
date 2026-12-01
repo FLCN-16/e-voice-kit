@@ -14,6 +14,18 @@ if config_env() == :prod or System.get_env("PORT") do
   config :e_voice_kit, port: port
 end
 
+parse_agent_json = fn env_name ->
+  case System.get_env(env_name) do
+    nil -> %{}
+    "" -> %{}
+    value ->
+      case Jason.decode(value) do
+        {:ok, map} when is_map(map) -> map
+        _ -> raise "#{env_name} must contain a JSON object"
+      end
+  end
+end
+
 app_config = [
   auth_secret: System.get_env("EVK_AUTH_SECRET"),
   # 1. Pipeline Defaults
@@ -33,6 +45,12 @@ app_config = [
 
   # External Bridge IPC (only when BRAIN_MODE=bridge)
   brain_bridge_url: System.get_env("BRAIN_BRIDGE_URL", "ws://localhost:3000/voice-bridge"),
+  # External per-turn HTTP/SSE agent (when BRAIN_MODE=http)
+  brain_agent_url: System.get_env("BRAIN_AGENT_URL"),
+  brain_agent_api_key: System.get_env("BRAIN_AGENT_API_KEY"),
+  brain_agent_headers: parse_agent_json.("BRAIN_AGENT_HEADERS_JSON"),
+  brain_agent_query_params: parse_agent_json.("BRAIN_AGENT_QUERY_JSON"),
+  brain_agent_timeout: String.to_integer(System.get_env("BRAIN_AGENT_TIMEOUT", "120000")),
 
   # 3. LLM Providers
   groq_api_key: System.get_env("GROQ_API_KEY"),

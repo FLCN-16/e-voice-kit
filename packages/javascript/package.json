@@ -1,0 +1,17 @@
+{
+  "name": "@e-voice-kit/javascript",
+  "private": true,
+  "type": "module",
+  "workspaces": ["core", "react", "vue", "agent"],
+  "scripts": {
+    "build": "npm run build --workspace @e-voice-kit/client && npm run build --workspace @e-voice-kit/react && npm run build --workspace @e-voice-kit/vue && npm run build --workspace @e-voice-kit/agent",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0",
+    "vue": "^3.5.0",
+    "react": "^19.0.0"
+  }
+}

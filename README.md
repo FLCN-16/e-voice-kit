@@ -105,6 +105,7 @@ Pipeline.SessionSupervisor      Rooms.RoomDynamicSupervisor
 * **`EVoiceKit.Transports.WebSocketCarrier`**: Base carrier implementation for Twilio, Telnyx, and Vonage media streams.
 * **`EVoiceKit.Transports.SIPCarrier`**: SIP/RTP carrier trunk handler.
 * **`EVoiceKit.Clients.BrainBridge`**: Duplex WebSocket bridge communicating with external LangChain / NestJS agents.
+* **`EVoiceKit.Clients.HTTPAgent`**: Per-turn HTTP/SSE bridge for external agents that stream responses over HTTP.
 
 ---
 
@@ -258,11 +259,17 @@ E-Voice-Kit resolves multi-tenancy and assistant configuration across all channe
    * Elixir opens `/voice-bridge?tenant_id=...&assistant_id=...&call_id=...`.
    * The brain returns the assistant's system prompt, tools, voice provider, and greeting in the initial handshake payload.
 
+### JavaScript browser SDK
+
+The TypeScript modules are in [`packages/javascript`](packages/javascript/README.md): browser clients `@e-voice-kit/client`, `@e-voice-kit/react`, and `@e-voice-kit/vue`, plus Node endpoint helper `@e-voice-kit/agent` for implementing a compatible HTTP/SSE agent service. Browser applications obtain short-lived participant tokens from their own backend, then use the client module to join a room and publish/subscribe audio. The SDK follows the signaling operations currently implemented by the server and marks protocol features that are reserved but not yet supported.
+
 ---
 
 ## 📚 Documentation Suite
 
 Comprehensive guides and architectural specifications are available in the [`docs/`](docs/) directory:
+
+* [**HTTP Streaming Agent Bridge**](docs/http-agent-bridge.md): Connect a hosted agent endpoint to the STT → agent → TTS call pipeline using authenticated HTTP requests and SSE responses.
 
 * [**E-Voice-Kit Real-Time Media Server Plan**](docs/ELIXIR_REALTIME_SERVER_PLAN.md): Implementation plan and active execution backlog for native Elixir SFU real-time communication.
 * [**Deep Technical Design & Engineering Reference**](docs/ELIXIR_REALTIME_SERVER_TECHNICAL_DESIGN.md): Comprehensive 37-section architectural reference covering WebRTC, compression, process ownership, and SFU forwarding.

@@ -1,0 +1,12 @@
+{
+  "name": "@e-voice-kit/client",
+  "version": "0.1.0",
+  "description": "Browser client for connecting web applications to an E-Voice-Kit instance",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "engines": { "node": ">=22.6" },
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist", "README.md"],
+  "scripts": { "build": "tsc -p tsconfig.json" }
+}

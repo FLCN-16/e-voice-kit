@@ -10,7 +10,7 @@ defmodule EVoiceKit.Pipeline.Session do
   require Logger
 
   alias EVoiceKit.Pipeline.Buffer
-  alias EVoiceKit.Clients.{STTStreamer, TTSStreamer, BrainBridge}
+  alias EVoiceKit.Clients.{STTStreamer, TTSStreamer, BrainBridge, HTTPAgent}
   alias EVoiceKit.LLM.Agent, as: LLMAgent
 
   defstruct call_id: nil,
@@ -19,6 +19,7 @@ defmodule EVoiceKit.Pipeline.Session do
             stt_handle: nil, # {module, pid} or pid
             tts_handle: nil, # {module, pid} or pid
             brain_pid: nil,
+            brain_module: nil,
             agent_pid: nil,
             buffer: nil,
             status: :listening, # :listening | :speaking | :thinking | :ended
@@ -70,7 +71,25 @@ defmodule EVoiceKit.Pipeline.Session do
     # Monitor telephony transport so we clean up immediately if caller drops
     transport_monitor = Process.monitor(transport_pid)
 
-    Logger.info("[Session:#{call_id}] Initializing call session with opts: #{inspect(opts)}")
+    sensitive_keys = [
+      :api_key,
+      :agent_api_key,
+      :agent_headers,
+      :agent_query_params,
+      :agent_context,
+      :agent_url,
+      :brain_agent_url,
+      "api_key",
+      "agent_api_key",
+      "agent_headers",
+      "agent_query_params",
+      "agent_context",
+      "agent_url",
+      "brain_agent_url"
+    ]
+
+    safe_opts = Enum.reject(opts, fn {key, _value} -> key in sensitive_keys end)
+    Logger.info("[Session:#{call_id}] Initializing call session with opts: #{inspect(safe_opts)}")
 
     # Start child clients (STT, TTS, Native LLM Agent / BrainBridge)
     stt_handle =
@@ -93,22 +112,30 @@ defmodule EVoiceKit.Pipeline.Session do
       Keyword.get(opts, :brain_mode) ||
         Application.get_env(:e_voice_kit, :brain_mode, :native)
 
-    {brain_pid, agent_pid} =
+    {brain_pid, agent_pid, brain_module} =
       case brain_mode do
         :bridge ->
           case BrainBridge.start_link(self(), call_id, opts) do
-            {:ok, pid} -> {pid, nil}
+            {:ok, pid} -> {pid, nil, BrainBridge}
             {:error, err} ->
               Logger.error("[Session:#{call_id}] Failed to connect to Brain Bridge: #{inspect(err)}")
-              {nil, nil}
+              {nil, nil, nil}
+          end
+
+        mode when mode in [:http, :http_stream] ->
+          case HTTPAgent.start_link(self(), call_id, opts) do
+            {:ok, pid} -> {pid, nil, HTTPAgent}
+            {:error, err} ->
+              Logger.error("[Session:#{call_id}] Failed to start HTTP Agent: #{inspect(err)}")
+              {nil, nil, nil}
           end
 
         _native ->
           case LLMAgent.start_link(self(), call_id, opts) do
-            {:ok, pid} -> {nil, pid}
+            {:ok, pid} -> {nil, pid, nil}
             {:error, err} ->
               Logger.error("[Session:#{call_id}] Failed to start Native LLM Agent: #{inspect(err)}")
-              {nil, nil}
+              {nil, nil, nil}
           end
       end
 
@@ -126,6 +153,7 @@ defmodule EVoiceKit.Pipeline.Session do
       stt_handle: stt_handle,
       tts_handle: tts_handle,
       brain_pid: brain_pid,
+      brain_module: brain_module,
       agent_pid: agent_pid,
       buffer: Buffer.new(160),
       status: if(greeting && greeting != "", do: :speaking, else: :listening),
@@ -163,7 +191,7 @@ defmodule EVoiceKit.Pipeline.Session do
 
       # 3. Notify Native Agent or NestJS brain to abort LLM / tool tasks
       if state.agent_pid, do: LLMAgent.abort(state.agent_pid)
-      if state.brain_pid, do: BrainBridge.send_interrupt(state.brain_pid)
+      if state.brain_pid && state.brain_module, do: apply(state.brain_module, :send_interrupt, [state.brain_pid])
 
       # 4. Flush local audio buffer
       flushed_buffer = Buffer.flush(state.buffer)
@@ -185,8 +213,8 @@ defmodule EVoiceKit.Pipeline.Session do
         state.agent_pid ->
           LLMAgent.user_turn(state.agent_pid, transcript)
 
-        state.brain_pid ->
-          BrainBridge.send_user_turn(state.brain_pid, transcript)
+        state.brain_pid && state.brain_module ->
+          apply(state.brain_module, :send_user_turn, [state.brain_pid, transcript])
 
         true ->
           :ok
@@ -243,6 +271,12 @@ defmodule EVoiceKit.Pipeline.Session do
   @impl true
   def handle_info(:brain_turn_complete, state) do
     Logger.debug("[Session:#{state.call_id}] Brain turn complete")
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({:brain_agent_error, reason}, state) do
+    Logger.warning("[Session:#{state.call_id}] External agent request failed: #{inspect(reason)}")
     {:noreply, state}
   end
 
@@ -303,8 +337,8 @@ defmodule EVoiceKit.Pipeline.Session do
       state.agent_pid ->
         LLMAgent.user_turn(state.agent_pid, "The caller pressed key #{digit} on their phone keypad.")
 
-      state.brain_pid ->
-        BrainBridge.send_user_turn(state.brain_pid, "DTMF: #{digit}")
+      state.brain_pid && state.brain_module ->
+        apply(state.brain_module, :send_user_turn, [state.brain_pid, "DTMF: #{digit}"])
 
       true ->
         :ok
@@ -339,7 +373,7 @@ defmodule EVoiceKit.Pipeline.Session do
   def handle_info({:caller_hangup, reason}, state) do
     Logger.info("[Session:#{state.call_id}] Caller hung up: #{inspect(reason)}")
     if state.agent_pid, do: LLMAgent.abort(state.agent_pid)
-    if state.brain_pid, do: BrainBridge.send_call_ended(state.brain_pid, reason)
+    if state.brain_pid && state.brain_module, do: apply(state.brain_module, :send_call_ended, [state.brain_pid, reason])
     {:stop, :normal, %{state | status: :ended}}
   end
 
@@ -347,7 +381,7 @@ defmodule EVoiceKit.Pipeline.Session do
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{transport_monitor: ref} = state) do
     Logger.warning("[Session:#{state.call_id}] Telephony transport process terminated unexpectedly: #{inspect(reason)}")
-    if state.brain_pid, do: BrainBridge.send_call_ended(state.brain_pid, "transport-down")
+    if state.brain_pid && state.brain_module, do: apply(state.brain_module, :send_call_ended, [state.brain_pid, "transport-down"])
     {:stop, :normal, %{state | status: :ended}}
   end
 
@@ -378,6 +412,7 @@ defmodule EVoiceKit.Pipeline.Session do
 
     # Cleanly stop clients
     if state.agent_pid, do: LLMAgent.abort(state.agent_pid)
+    if state.brain_module == HTTPAgent && state.brain_pid, do: HTTPAgent.send_call_ended(state.brain_pid, reason)
     if state.stt_handle, do: STTStreamer.close(state.stt_handle)
     if state.tts_handle, do: TTSStreamer.abort(state.tts_handle)
 
@@ -471,6 +506,8 @@ defmodule EVoiceKit.Pipeline.Session do
       {"llm_model", v}, acc -> [{:llm_model, v} | acc]
       {"system_prompt", v}, acc -> [{:system_prompt, v} | acc]
       {"brain_mode", v}, acc -> [{:brain_mode, to_provider_atom(v)} | acc]
+      {"agent_url", v}, acc -> [{:agent_url, v} | acc]
+      {"agent_api_key", v}, acc -> [{:agent_api_key, v} | acc]
       {"language_code", v}, acc -> [{:language_code, v} | acc]
       {"language", v}, acc -> [{:language_code, v} | acc]
       {"voice_id", v}, acc -> [{:voice_id, v} | acc]
@@ -503,6 +540,8 @@ defmodule EVoiceKit.Pipeline.Session do
       "ollama" -> :ollama
       "native" -> :native
       "bridge" -> :bridge
+      "http" -> :http
+      "http_stream" -> :http
       _ -> String.to_atom(val)
     end
   end
