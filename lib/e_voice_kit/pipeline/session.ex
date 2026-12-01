@@ -152,7 +152,9 @@ defmodule EVoiceKit.Pipeline.Session do
     goodbye = Keyword.get(opts, :goodbye)
     goodbye_text = if is_nil(goodbye), do: nil, else: to_string(goodbye)
 
-    if greeting_text && String.trim(greeting_text) != "" and tts_handle do
+    has_greeting? = is_binary(greeting_text) and String.trim(greeting_text) != ""
+
+    if has_greeting? and not is_nil(tts_handle) do
       Logger.info("[Session:#{call_id}] Speaking initial greeting")
       TTSStreamer.stream_text(tts_handle, greeting_text, false)
     end
@@ -168,7 +170,7 @@ defmodule EVoiceKit.Pipeline.Session do
       agent_pid: agent_pid,
       goodbye_message: goodbye_text,
       buffer: Buffer.new(160),
-      status: if(greeting_text && String.trim(greeting_text) != "", do: :speaking, else: :listening),
+      status: if(has_greeting?, do: :speaking, else: :listening),
       start_time: System.monotonic_time(:millisecond),
       turns_count: 0,
       config: opts
