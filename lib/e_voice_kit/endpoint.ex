@@ -178,7 +178,46 @@ defmodule EVoiceKit.Endpoint do
     |> halt()
   end
 
-  # Token issuance is a backend-only operation. The issuer key must never be shipped
+  # Public, rate-limited credential for the fixed browser demo room. Nginx exposes
+  # this endpoint with a per-IP rate limit; the application port is loopback-only.
+  post "/rtc/v1/demo-token" do
+    room = "browser-example"
+    identity = "web-" <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+    ttl = 300
+
+    claims = %{
+      "tenant_id" => "public-demo",
+      "room" => room,
+      "identity" => identity,
+      "permissions" => %{
+        "can_publish" => true,
+        "can_subscribe" => true,
+        "can_publish_data" => false
+      }
+    }
+
+    case EVoiceKit.Auth.Token.generate(claims, ttl: ttl) do
+      {:ok, token} ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(200, Jason.encode!(%{
+          "token" => token,
+          "tenant_id" => "public-demo",
+          "room" => room,
+          "identity" => identity,
+          "expires_in" => ttl
+        }))
+
+      {:error, reason} ->
+        Logger.error("Unable to issue browser demo token: #{inspect(reason)}")
+
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(503, Jason.encode!(%{"error" => "demo_token_unavailable"}))
+    end
+  end
+
+  # Token issuance for tenant applications is a backend-only operation. The issuer key must never be shipped
   # to browser/mobile clients; end users receive short-lived tokens from their backend.
   post "/rtc/v1/token" do
     configured_issuer_key = System.get_env("EVK_TOKEN_ISSUER_KEY")
