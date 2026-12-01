@@ -9,6 +9,7 @@ services:
       - .env
     ports:
       - "127.0.0.1:4000:4000"
+      - "50000-50100:50000-50100/udp"
     depends_on:
       postgres:
         condition: service_healthy

@@ -142,6 +142,7 @@ defmodule EVoiceKit.Signaling.Session do
   end
 
   def handle_info(:rtc_media_ready, %{media_ready?: false} = state) do
+    Logger.info("[Signaling:#{state.session_id}] WebRTC media connected; starting voice greeting")
     greeting = Application.get_env(:e_voice_kit, :default_greeting,
       "Hello! Thanks for calling. How can I help you today?")
     if is_pid(state.pipeline_session_pid) and is_binary(greeting) and String.trim(greeting) != "" do

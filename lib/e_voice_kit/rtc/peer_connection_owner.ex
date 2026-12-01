@@ -304,6 +304,7 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
 
       pc_opts = [
         ice_servers: Keyword.get(opts, :ice_servers, [%{urls: "stun:stun.l.google.com:19302"}]),
+        ice_port_range: Keyword.get(opts, :ice_port_range, 50_000..50_100),
         audio_codecs: [pcmu],
         video_codecs: [vp8]
       ]
@@ -335,6 +336,8 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
   end
 
   defp notify_connection_state(state, connection_state) do
+    Logger.info("[RTC:#{state.pc_id}] PeerConnection state changed: #{connection_state}")
+
     if connection_state == :connected and is_pid(state.session_pid),
       do: send(state.session_pid, :rtc_media_ready)
 
