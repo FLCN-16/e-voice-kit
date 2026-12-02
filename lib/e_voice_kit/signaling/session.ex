@@ -190,6 +190,29 @@ defmodule EVoiceKit.Signaling.Session do
   end
 
   @impl true
+  # D4: room-state broadcasts pushed by the RoomCoordinator arrive here
+  # asynchronously (the coordinator only does plain send). Encode with the
+  # negotiated compression and forward to the transport — never block upstream.
+  def handle_info({:room_broadcast, msg_type, payload}, %{state: :connected} = state) do
+    if is_pid(state.transport_pid) do
+      case encode_outbound(state, msg_type, payload, 0) do
+        {:ok, binary} ->
+          send(state.transport_pid, {:push_message, binary})
+
+        {:error, reason} ->
+          Logger.warning(
+            "[Signaling:#{state.session_id}] Dropping room broadcast #{inspect(msg_type)}: #{inspect(reason)}"
+          )
+      end
+    end
+
+    {:noreply, state}
+  end
+
+  # A broadcast reaching a session that is not joined yet (or already closed)
+  # has no live room attachment to push into — drop it.
+  def handle_info({:room_broadcast, _msg_type, _payload}, state), do: {:noreply, state}
+
   def handle_info(_msg, state), do: {:noreply, state}
 
   @impl true

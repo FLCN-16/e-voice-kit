@@ -219,6 +219,10 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           map_size(new_participants)
         )
 
+        # D4: broadcast the admission to every connected signaling session
+        # (including the joiner's) so peers learn about each other.
+        broadcast(new_state, :participant_joined, participant_payload(state.room.name, participant))
+
         # 0 -> 1 transition: the room is occupied again, so the empty timer is no longer armed
         {:reply, {:ok, participant}, maybe_cancel_empty_timer(new_state)}
     end
@@ -278,6 +282,10 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
               }
 
               Logger.info("Track published in #{state.room.name}: #{track_sid} by #{participant_sid}")
+
+              # D4: broadcast the publication commit to all connected sessions
+              broadcast(new_state, :track_published, track_payload(state.room.name, updated_participant, track_info))
+
               {:reply, {:ok, track_sid}, new_state}
 
             {:error, reason} ->
@@ -317,6 +325,8 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           Router.unregister_up_track(state.router_pid, track_sid)
         end
 
+        publisher = Map.get(state.participants, publisher_sid)
+
         updated_participants =
           case Map.get(state.participants, publisher_sid) do
             nil ->
@@ -335,6 +345,11 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           | participants: updated_participants,
             tracks: Map.delete(state.tracks, track_sid)
         }
+
+        # D4: broadcast the unpublish commit to all connected sessions
+        if publisher do
+          broadcast(new_state, :track_unpublished, track_payload(state.room.name, publisher, track_info))
+        end
 
         {:reply, :ok, new_state}
     end
@@ -454,6 +469,14 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           map_size(new_participants)
         )
 
+        # D4: implicit unpublishes first, then the leave event — peers see the
+        # tracks disappear before the participant does.
+        Enum.each(Map.values(participant.tracks), fn track_info ->
+          broadcast(state, :track_unpublished, track_payload(state.room.name, participant, track_info))
+        end)
+
+        broadcast(state, :participant_left, participant_payload(state.room.name, participant))
+
         new_state = %{
           state
           | participants: new_participants,
@@ -486,6 +509,42 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
         Process.cancel_timer(ref)
         %{state | empty_timer_ref: nil}
     end
+  end
+
+  # --- D4: Room-state broadcast ---
+
+  # Fan-out to every participant's signaling session. Plain send/2 keeps the
+  # coordinator's commit path async — a slow or wedged socket can never block
+  # admission. Dead session pids are skipped here; the coordinator's :DOWN
+  # handling removes them from the broadcast list outright.
+  defp broadcast(state, msg_type, payload) do
+    state.participants
+    |> Map.values()
+    |> Enum.map(& &1.session_pid)
+    |> Enum.uniq()
+    |> Enum.each(fn pid ->
+      if is_pid(pid) and Process.alive?(pid) do
+        send(pid, {:room_broadcast, msg_type, payload})
+      end
+    end)
+  end
+
+  # Payload contract (spec D4): {room, participant: {identity, metadata},
+  # track: {sid, type, muted}} — the track object appears on track_* events only.
+  defp participant_payload(room_name, participant) do
+    %{
+      "room" => room_name,
+      "participant" => %{"identity" => participant.identity, "metadata" => participant.metadata}
+    }
+  end
+
+  defp track_payload(room_name, participant, track_info) do
+    participant_payload(room_name, participant)
+    |> Map.put("track", %{
+      "sid" => track_info.track_sid,
+      "type" => track_info.kind,
+      "muted" => track_info.muted
+    })
   end
 
   defp generate_sid(prefix) do
