@@ -222,4 +222,73 @@ defmodule EVoiceKit.Signaling.SessionTest do
       assert error_env.message_type == Protocol.msg_type(:error)
     end
   end
+
+  describe "server-initiated push wiring" do
+    test "WebSocket.init wires itself as the transport so ICE candidates reach the client" do
+      # Regression: WebSocket.init/1 must hand its own pid (the Bandit connection
+      # process, here the test process) to the Session as transport_pid. Without
+      # that wiring the Session defaults transport_pid to itself and every
+      # server-initiated push (ICE candidates) is sent to itself and dropped.
+      assert {:ok, %{session_pid: session}} = EVoiceKit.Signaling.WebSocket.init([])
+
+      # 1. ClientHello / ServerHello
+      hello = %{"type" => "client_hello", "protocol_version" => "1.0", "encoders" => ["none"], "decoders" => ["none"]}
+      {:ok, [server_hello_bin]} = Session.handle_frame(session, envelope_encode(:client_hello, hello, 1))
+      {:ok, server_hello_env} = Envelope.decode(server_hello_bin)
+      {:ok, json} = BoundedDecoder.decode(server_hello_env, [])
+      negotiation_id = Jason.decode!(json)["negotiation_id"]
+
+      # 2. ClientReady
+      ready = %{"type" => "client_ready", "negotiation_id" => negotiation_id}
+      assert {:ok, [_ready_bin]} = Session.handle_frame(session, envelope_encode(:client_ready, ready, 2))
+
+      # 3. Join Room -> session reaches :connected
+      {:ok, token} =
+        Token.generate(%{
+          "room" => "test_conference",
+          "identity" => "alice",
+          "permissions" => %{"can_publish" => true, "can_subscribe" => true, "can_publish_data" => true}
+        })
+
+      join = %{"type" => "join_room", "room" => "test_conference", "identity" => "alice", "token" => token}
+      assert {:ok, [join_resp_bin]} = Session.handle_frame(session, envelope_encode(:join_room, join, 3))
+      {:ok, join_env} = Envelope.decode(join_resp_bin)
+      {:ok, join_json} = BoundedDecoder.decode(join_env, [])
+      assert Jason.decode!(join_json)["status"] == "joined"
+
+      # 4. Simulate PeerConnectionOwner emitting a local ICE candidate
+      candidate = %{
+        "candidate" => "candidate:1 1 2943448311 192.168.1.10 50000 typ host",
+        "sdpMid" => "0",
+        "sdpMLineIndex" => 0
+      }
+
+      send(session, {:local_ice_candidate, candidate})
+
+      # The transport must receive the encoded push (this is the regression:
+      # without the transport_pid wiring the session sent it to itself).
+      assert_receive {:push_message, push_bin}, 1_000
+      assert {:ok, push_env} = Envelope.decode(push_bin)
+      assert push_env.message_type == Protocol.msg_type(:trickle_ice)
+      {:ok, push_json} = BoundedDecoder.decode(push_env, [])
+      push_data = Jason.decode!(push_json)
+      assert push_data["candidate"] == candidate["candidate"]
+    end
+  end
+
+  defp envelope_encode(msg_name, payload_map, request_id) do
+    payload = Jason.encode!(payload_map)
+
+    {:ok, bin} =
+      Envelope.encode(%Envelope{
+        message_type: Protocol.msg_type(msg_name),
+        compressed: false,
+        algorithm: :none,
+        plain_length: byte_size(payload),
+        request_id: request_id,
+        payload: payload
+      })
+
+    bin
+  end
 end

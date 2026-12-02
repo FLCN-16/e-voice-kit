@@ -13,7 +13,10 @@ defmodule EVoiceKit.Signaling.WebSocket do
 
   @impl true
   def init(opts) do
-    {:ok, session_pid} = Session.start_link(opts)
+    # This init runs in the Bandit WebSocket connection process, so `self()` is
+    # the transport. Without it the Session defaults transport_pid to itself and
+    # every server-initiated push (ICE candidates) is sent to itself and dropped.
+    {:ok, session_pid} = Session.start_link(Keyword.put(opts, :transport_pid, self()))
     {:ok, %{session_pid: session_pid}}
   end
 
