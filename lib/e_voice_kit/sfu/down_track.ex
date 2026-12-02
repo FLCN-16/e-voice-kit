@@ -32,7 +32,7 @@ defmodule EVoiceKit.SFU.DownTrack do
       track_sid: track_sid,
       sink_pid: sink_pid,
       destination_pt: Keyword.get(opts, :destination_pt, 111),
-      destination_ssrc: Keyword.get(opts, :destination_ssrc, :crypto.rand_uniform(10_000, 999_999)),
+      destination_ssrc: Keyword.get(opts, :destination_ssrc, :rand.uniform(989_999) + 10_000),
       seq_offset: Keyword.get(opts, :seq_offset, 0),
       ts_offset: Keyword.get(opts, :ts_offset, 0),
       active: true

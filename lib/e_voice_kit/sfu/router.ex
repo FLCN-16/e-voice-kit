@@ -228,8 +228,4 @@ defmodule EVoiceKit.SFU.Router do
   end
 
   defp dispatch_to_subscribers(_, _), do: :ok
-
-  defp generate_id(prefix) do
-    prefix <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
-  end
 end

@@ -53,7 +53,7 @@ defmodule EVoiceKit.SIP.RoomAdapter do
     state = %__MODULE__{
       call_id: call_id,
       codec: codec,
-      ssrc: :crypto.rand_uniform(10_000, 999_999)
+      ssrc: rand_ssrc()
     }
 
     {:ok, state}
@@ -90,7 +90,7 @@ defmodule EVoiceKit.SIP.RoomAdapter do
 
   # Outbound media forwarded from the room to be delivered to the SIP caller
   @impl true
-  def handle_info({:forwarded_rtp, _track_sid, rtp_packet}, state) do
+  def handle_info({:forwarded_rtp, _track_sid, _rtp_packet}, state) do
     # In production with an active UDP socket:
     # :gen_udp.send(state.sip_socket, state.remote_ip, state.remote_port, rtp_packet)
     {:noreply, state}
@@ -101,4 +101,6 @@ defmodule EVoiceKit.SIP.RoomAdapter do
   defp generate_id do
     :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
   end
+
+  defp rand_ssrc, do: :rand.uniform(989_999) + 10_000
 end

@@ -112,13 +112,19 @@ defmodule EVoiceKit.Providers.STT do
                 call_id: nil,
                 provider_state: %{}
 
+      # Overridable callbacks are invoked late-bound so the compiler cannot
+      # infer a concrete provider's callback return type and flag the shared
+      # dispatch clauses below as unreachable (warnings-as-errors) — each
+      # provider returns only a subset of the documented shapes.
+      defp cb(fun, args), do: apply(__MODULE__, fun, args)
+
       # ------------------------------------------------------------------------
       # Public Provider API
       # ------------------------------------------------------------------------
 
       @impl EVoiceKit.Providers.STT
       def start_link(session_pid, call_id, opts \\ []) do
-        case build_connection(call_id, opts) do
+        case cb(:build_connection, [call_id, opts]) do
           {:ok, url, headers, provider_state} ->
             state = %__MODULE__{
               session_pid: session_pid,
@@ -170,7 +176,7 @@ defmodule EVoiceKit.Providers.STT do
 
       @impl WebSockex
       def handle_cast(:close_stream, state) do
-        case encode_close_frame(state) do
+        case cb(:encode_close_frame, [state]) do
           {:ok, frame} ->
             {:reply, frame, state}
 
@@ -181,7 +187,7 @@ defmodule EVoiceKit.Providers.STT do
 
       @impl WebSockex
       def handle_frame(frame, state) do
-        case parse_speech_event(frame, state) do
+        case cb(:parse_speech_event, [frame, state]) do
           # 1. Canonical Speech Started (VAD onset / barge-in)
           {:speech_started, new_state} ->
             Logger.debug("[STT:\#{state.call_id}] Canonical :speech_started received (barge-in)")

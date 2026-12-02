@@ -343,12 +343,6 @@ defmodule EVoiceKit.Signaling.Session do
     end
   end
 
-  defp reject_join(state, req_id, reason) do
-    err = Protocol.build_error(:unauthorized, "Room admission rejected: #{inspect(reason)}", req_id)
-    {:ok, err_bin} = encode_outbound(state, :error, err, req_id)
-    {:reply, {:error, :unauthorized, [err_bin]}, state}
-  end
-
   defp dispatch_message(%__MODULE__{state: :connected} = state, :ping, payload, req_id) do
     pong = %{"type" => "pong", "timestamp" => payload["timestamp"] || System.system_time(:millisecond)}
     {:ok, resp_bin} = encode_outbound(state, :pong, pong, req_id)
@@ -463,12 +457,6 @@ defmodule EVoiceKit.Signaling.Session do
     end
   end
 
-  defp subscription_error(state, req_id, reason) do
-    err = Protocol.build_error(:permission_denied, "Subscription rejected: #{inspect(reason)}", req_id)
-    {:ok, err_bin} = encode_outbound(state, :error, err, req_id)
-    {:reply, {:error, reason, [err_bin]}, state}
-  end
-
   defp dispatch_message(%__MODULE__{state: :connected} = state, :leave_room, _payload, req_id) do
     if is_pid(state.room_coordinator) and state.participant_id do
       RoomCoordinator.leave_participant(state.room_coordinator, state.participant_id)
@@ -492,6 +480,20 @@ defmodule EVoiceKit.Signaling.Session do
 
     {:ok, err_bin} = encode_outbound(state, :error, err, req_id)
     {:reply, {:error, :unexpected_message, [err_bin]}, state}
+  end
+
+  # Kept below the dispatch_message/4 clause group so same-name/arity clauses
+  # stay grouped (compiler warning under --warnings-as-errors).
+  defp reject_join(state, req_id, reason) do
+    err = Protocol.build_error(:unauthorized, "Room admission rejected: #{inspect(reason)}", req_id)
+    {:ok, err_bin} = encode_outbound(state, :error, err, req_id)
+    {:reply, {:error, :unauthorized, [err_bin]}, state}
+  end
+
+  defp subscription_error(state, req_id, reason) do
+    err = Protocol.build_error(:permission_denied, "Subscription rejected: #{inspect(reason)}", req_id)
+    {:ok, err_bin} = encode_outbound(state, :error, err, req_id)
+    {:reply, {:error, reason, [err_bin]}, state}
   end
 
   # --- Internal Encoders & Decoders ---

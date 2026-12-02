@@ -29,9 +29,9 @@ defmodule EVoiceKit.Compression.Codecs.Gzip do
 
     try do
       # 31 = 16 (gzip) + 15 (max window size)
+      # No :zlib.setBufSize/2 — removed in OTP 27; the output bound is
+      # enforced chunk-by-chunk in safe_stream_inflate below.
       :zlib.inflateInit(z, 31)
-      buf_size = min(max_bytes + 1, 32_768)
-      :zlib.setBufSize(z, buf_size)
       safe_stream_inflate(z, data, max_bytes, 0, [])
     catch
       {:error, reason} -> {:error, reason}
