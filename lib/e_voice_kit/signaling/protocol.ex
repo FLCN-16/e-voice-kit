@@ -28,6 +28,12 @@ defmodule EVoiceKit.Signaling.Protocol do
   @msg_track_subscribed 34
   @msg_unsubscribe_track 35
 
+  # D5: reconnect and goodbye (additive message types; existing types untouched)
+  @msg_goodbye 60
+  @msg_close 61
+  @msg_resume 62
+  @msg_resumed 63
+
   @msg_data_packet 40
   @msg_ping 50
   @msg_pong 51
@@ -44,6 +50,15 @@ defmodule EVoiceKit.Signaling.Protocol do
   @err_malformed_frame 1008
   @err_sdp_rejected 1009
   @err_internal_error 1010
+  @err_resume_failed 1011
+
+  # D5: server-initiated close reason codes (carried in `close` payloads).
+  # :goodbye is the ack reason when the CLIENT said goodbye (not server-initiated).
+  @close_goodbye 0
+  @close_room_empty 1
+  @close_kicked 2
+  @close_token_expired 3
+  @close_server_shutdown 4
 
   # Getters for message types
   def msg_type(:client_hello), do: @msg_client_hello
@@ -64,6 +79,10 @@ defmodule EVoiceKit.Signaling.Protocol do
   def msg_type(:subscribe_track), do: @msg_subscribe_track
   def msg_type(:track_subscribed), do: @msg_track_subscribed
   def msg_type(:unsubscribe_track), do: @msg_unsubscribe_track
+  def msg_type(:goodbye), do: @msg_goodbye
+  def msg_type(:close), do: @msg_close
+  def msg_type(:resume), do: @msg_resume
+  def msg_type(:resumed), do: @msg_resumed
   def msg_type(:data_packet), do: @msg_data_packet
   def msg_type(:ping), do: @msg_ping
   def msg_type(:pong), do: @msg_pong
@@ -88,6 +107,10 @@ defmodule EVoiceKit.Signaling.Protocol do
   def msg_name(@msg_subscribe_track), do: :subscribe_track
   def msg_name(@msg_track_subscribed), do: :track_subscribed
   def msg_name(@msg_unsubscribe_track), do: :unsubscribe_track
+  def msg_name(@msg_goodbye), do: :goodbye
+  def msg_name(@msg_close), do: :close
+  def msg_name(@msg_resume), do: :resume
+  def msg_name(@msg_resumed), do: :resumed
   def msg_name(@msg_data_packet), do: :data_packet
   def msg_name(@msg_ping), do: :ping
   def msg_name(@msg_pong), do: :pong
@@ -108,7 +131,18 @@ defmodule EVoiceKit.Signaling.Protocol do
   def error_code(:negotiation_failed), do: @err_sdp_rejected
   def error_code(:frame_decode_error), do: @err_malformed_frame
   def error_code(:internal_error), do: @err_internal_error
+  def error_code(:resume_failed), do: @err_resume_failed
   def error_code(_), do: @err_internal_error
+
+  @doc """
+  Wire code for a server `close` reason (D5).
+  """
+  def close_reason(:goodbye), do: @close_goodbye
+  def close_reason(:room_empty), do: @close_room_empty
+  def close_reason(:kicked), do: @close_kicked
+  def close_reason(:token_expired), do: @close_token_expired
+  def close_reason(:server_shutdown), do: @close_server_shutdown
+  def close_reason(_), do: @close_server_shutdown
 
   @doc """
   Builds a structured protocol error map.

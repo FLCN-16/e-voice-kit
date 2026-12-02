@@ -22,6 +22,11 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
   # transport-level crash when the coordinator goes away.
   @teardown_drain_ms 50
 
+  # D5: how long an uncleanly disconnected participant's membership, subscriptions
+  # and track metadata are held while they reconnect. Configurable via the
+  # `:reconnect_window_ms` app env (or per-room start opts); `:infinity` disables expiry.
+  @default_reconnect_window_ms 30_000
+
   defstruct [
     :room,
     :router_pid,
@@ -29,6 +34,9 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
     identities: %{},
     tracks: %{},
     monitors: %{},
+    subscriptions: %{},
+    reconnect_timers: %{},
+    reconnect_window_ms: @default_reconnect_window_ms,
     terminating: false,
     empty_timer_ref: nil
   ]
@@ -72,6 +80,31 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
   """
   def leave_participant(server, participant_sid) do
     call(server, {:leave_participant, participant_sid})
+  end
+
+  @doc """
+  Puts a participant whose signaling session died without a goodbye into the
+  `:reconnecting` state (D5): membership, published tracks and router
+  subscriptions are held for the reconnect window instead of being torn down.
+  A reconnecting participant still counts as present, so D1's empty-room timer
+  cannot reap the room while the window is open.
+
+  `opts[:session_pid]` (the dying session) must match the participant's recorded
+  session pid — a stale zombie session cannot park a participant that already
+  resumed through a new one.
+  """
+  def mark_reconnecting(server, participant_sid, opts \\ []) do
+    call(server, {:mark_reconnecting, participant_sid, Keyword.get(opts, :session_pid)})
+  end
+
+  @doc """
+  Resumes a participant in the `:reconnecting` window (D5): reattaches the new
+  session pid, cancels the window timer and returns `{:ok, participant,
+  subscriptions}` so the resumed session can restore subscriptions against a
+  fresh peer connection. Errors with `:not_reconnecting` once the window expired.
+  """
+  def resume_participant(server, identity, opts \\ []) do
+    call(server, {:resume_participant, identity, opts})
   end
 
   @doc """
@@ -137,6 +170,10 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
     room = Room.new(room_name, opts)
     {:ok, router_pid} = Router.start_link()
 
+    reconnect_window_ms =
+      Keyword.get(opts, :reconnect_window_ms) ||
+        Application.get_env(:e_voice_kit, :reconnect_window_ms, @default_reconnect_window_ms)
+
     Logger.info("RoomCoordinator started for room #{room_name} (sid: #{room.room_sid})")
 
     Telemetry.room_started(%{
@@ -151,7 +188,8 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
       participants: %{},
       identities: %{},
       tracks: %{},
-      monitors: %{}
+      monitors: %{},
+      reconnect_window_ms: reconnect_window_ms
     }
 
     {:ok, state}
@@ -181,10 +219,17 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
         {:reply, {:error, :room_closed}, state}
 
       Map.has_key?(state.identities, identity) ->
-        # Idempotent re-join: return existing participant
+        # Idempotent re-join: return existing participant. If the prior session died
+        # without a goodbye and is still inside its reconnect window, the join acts
+        # as a resume — old clients that simply re-join with join_room reattach
+        # instead of colliding with a held membership.
         existing_sid = Map.get(state.identities, identity)
-        participant = Map.get(state.participants, existing_sid)
-        {:reply, {:ok, participant}, state}
+        existing = Map.get(state.participants, existing_sid)
+
+        {participant, new_state} =
+          maybe_reattach_reconnecting(state, existing_sid, existing, Keyword.get(opts, :session_pid))
+
+        {:reply, {:ok, participant}, new_state}
 
       map_size(state.participants) >= state.room.max_participants ->
         {:reply, {:error, :room_full}, state}
@@ -232,6 +277,31 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
   def handle_call({:leave_participant, participant_sid}, _from, state) do
     new_state = remove_participant(state, participant_sid)
     {:reply, :ok, new_state}
+  end
+
+  @impl true
+  def handle_call({:mark_reconnecting, participant_sid, session_pid}, _from, state) do
+    new_state = do_mark_reconnecting(state, participant_sid, session_pid)
+    {:reply, :ok, new_state}
+  end
+
+  @impl true
+  def handle_call({:resume_participant, identity, opts}, _from, state) do
+    case Map.get(state.identities, identity) do
+      nil ->
+        {:reply, {:error, :participant_not_found}, state}
+
+      sid ->
+        case Map.get(state.participants, sid) do
+          %Participant{state: :reconnecting} = participant ->
+            new_state = reattach_session(state, sid, participant, Keyword.get(opts, :session_pid))
+            resumed = Map.get(new_state.participants, sid)
+            {:reply, {:ok, resumed, subscription_list(new_state, sid)}, new_state}
+
+          _participant ->
+            {:reply, {:error, :not_reconnecting}, state}
+        end
+    end
   end
 
   @impl true
@@ -308,7 +378,20 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
         {:reply, {:error, :invalid_subscriber_sink}, state}
 
       true ->
-        {:reply, Router.subscribe(state.router_pid, subscriber_sid, track_sid, sink_pid, opts), state}
+        case Router.subscribe(state.router_pid, subscriber_sid, track_sid, sink_pid, opts) do
+          {:ok, down_track} ->
+            # Record subscription metadata so a resumed session (D5) can restore
+            # subscriptions against its fresh peer connection.
+            subscriptions =
+              Map.update(state.subscriptions, subscriber_sid, %{track_sid => opts}, fn subs ->
+                Map.put(subs, track_sid, opts)
+              end)
+
+            {:reply, {:ok, down_track}, %{state | subscriptions: subscriptions}}
+
+          {:error, reason} ->
+            {:reply, {:error, reason}, state}
+        end
     end
   end
 
@@ -355,9 +438,10 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
     end
   end
 
-  # Handle participant process failure
+  # Handle participant process failure. An unclean drop (no goodbye) parks the
+  # participant in :reconnecting instead of tearing membership down (D5).
   @impl true
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+  def handle_info({:DOWN, ref, :process, pid, reason}, state) do
     case Map.pop(state.monitors, ref) do
       {nil, _} ->
         {:noreply, state}
@@ -367,7 +451,9 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           "Participant #{participant_sid} session process died (#{inspect(reason)}); cleaning up"
         )
 
-        new_state = remove_participant(%{state | monitors: new_monitors}, participant_sid)
+        # The monitor is gone; the reconnecting hold (if any) is armed by
+        # do_mark_reconnecting below.
+        new_state = do_mark_reconnecting(%{state | monitors: new_monitors}, participant_sid, pid)
         {:noreply, new_state}
     end
   end
@@ -389,8 +475,11 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           "Room #{state.room.name} (#{state.room.room_sid}) empty for #{state.room.empty_timeout}s; tearing down"
         )
 
-        # D4/D5 hook: a server close broadcast (reason :room_empty) to connected
-        # signaling sessions belongs here once the broadcast channel exists.
+        # D4/D5 channel: a server close broadcast (reason :room_empty) to connected
+        # signaling sessions. Empty means no sessions remain today, but the hook
+        # keeps the teardown path correct if a reconnecting session is reattached
+        # to a room being torn down by another path.
+        notify_sessions_close(state, :room_empty)
 
         # Short grace window so join calls already in flight are answered
         # {:error, :room_closed} by the terminating guard before the process exits.
@@ -409,6 +498,26 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
 
     # Normal exit: restart: :transient does not restart a cleanly exited child
     {:stop, :normal, %{state | router_pid: nil}}
+  end
+
+  # D5: the reconnect window closed without a resume — run the existing full
+  # teardown (unpublish tracks, unsubscribe, remove membership, emit
+  # participant_left; D1's empty timer arms if this was the last participant).
+  def handle_info({:reconnect_window_expired, participant_sid}, state) do
+    Logger.info(
+      "Participant #{participant_sid} reconnect window expired in room #{state.room.name}; tearing down"
+    )
+
+    state = %{state | reconnect_timers: Map.delete(state.reconnect_timers, participant_sid)}
+
+    case Map.get(state.participants, participant_sid) do
+      %Participant{state: :reconnecting} ->
+        {:noreply, remove_participant(state, participant_sid)}
+
+      _participant ->
+        # Resumed in time (or already gone) — stale timer, nothing to tear down
+        {:noreply, state}
+    end
   end
 
   @impl true
@@ -482,8 +591,12 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           | participants: new_participants,
             identities: new_identities,
             tracks: new_tracks,
-            monitors: cleaned_monitors
+            monitors: cleaned_monitors,
+            subscriptions: Map.delete(state.subscriptions, participant_sid)
         }
+
+        # An explicit leave also cancels any pending reconnect window for the sid
+        new_state = cancel_reconnect_timer(new_state, participant_sid)
 
         # 1 -> 0 transition: arm the room's empty_timeout reaper
         if map_size(new_participants) == 0 and not new_state.terminating do
@@ -509,6 +622,117 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
         Process.cancel_timer(ref)
         %{state | empty_timer_ref: nil}
     end
+  end
+
+  # --- D5: reconnect window helpers ---
+
+  # Park a participant whose session died without a goodbye. Idempotent: the
+  # session terminate path and the coordinator's monitor :DOWN can both arrive
+  # for the same death — the first call arms the window timer, later ones no-op.
+  # A participant held in :reconnecting stays in the participants map, so D1's
+  # empty-room timer cannot fire while the window is open.
+  defp do_mark_reconnecting(%{terminating: true} = state, _participant_sid, _session_pid), do: state
+
+  defp do_mark_reconnecting(state, participant_sid, session_pid) do
+    case Map.get(state.participants, participant_sid) do
+      %Participant{state: :reconnecting} ->
+        state
+
+      %Participant{session_pid: ^session_pid} = participant when is_pid(session_pid) ->
+        Logger.info(
+          "Participant #{participant_sid} dropped without goodbye in room #{state.room.name}; " <>
+            "holding membership for reconnect window"
+        )
+
+        participant = %{participant | state: :reconnecting}
+        participants = Map.put(state.participants, participant_sid, participant)
+        %{state | participants: participants} |> arm_reconnect_timer(participant_sid)
+
+      _other ->
+        # Session pid does not match the recorded one (a zombie session's late
+        # teardown after another session resumed)
+        state
+    end
+  end
+
+  defp arm_reconnect_timer(%{reconnect_window_ms: :infinity} = state, _participant_sid), do: state
+
+  defp arm_reconnect_timer(%{reconnect_window_ms: window_ms} = state, participant_sid)
+       when is_integer(window_ms) and window_ms > 0 do
+    ref = Process.send_after(self(), {:reconnect_window_expired, participant_sid}, window_ms)
+    %{state | reconnect_timers: Map.put(state.reconnect_timers, participant_sid, ref)}
+  end
+
+  defp cancel_reconnect_timer(state, participant_sid) do
+    case Map.pop(state.reconnect_timers, participant_sid) do
+      {nil, _} ->
+        state
+
+      {ref, timers} ->
+        Process.cancel_timer(ref)
+        %{state | reconnect_timers: timers}
+    end
+  end
+
+  # Reattach a reconnecting (or stale-session) participant to a new session pid:
+  # cancel the window timer, swap the monitor, and return the participant to
+  # :connected. Shared by resume_participant and the idempotent join path.
+  defp reattach_session(state, participant_sid, participant, new_session_pid) do
+    state = cancel_reconnect_timer(state, participant_sid)
+
+    monitors =
+      Enum.reduce(state.monitors, %{}, fn {ref, sid}, acc ->
+        if sid == participant_sid do
+          Process.demonitor(ref, [:flush])
+          acc
+        else
+          Map.put(acc, ref, sid)
+        end
+      end)
+
+    monitors =
+      if is_pid(new_session_pid) do
+        Map.put(monitors, Process.monitor(new_session_pid), participant_sid)
+      else
+        monitors
+      end
+
+    participant = %{participant | state: :connected, session_pid: new_session_pid}
+
+    %{
+      state
+      | participants: Map.put(state.participants, participant_sid, participant),
+        monitors: monitors
+    }
+  end
+
+  # Plain join_room hitting a participant still inside its reconnect window acts
+  # as a resume (old clients never send the resume message). A :connected
+  # participant is returned untouched — idempotent re-join semantics.
+  defp maybe_reattach_reconnecting(state, _sid, nil, _new_session_pid), do: {nil, state}
+
+  defp maybe_reattach_reconnecting(state, sid, %Participant{state: :reconnecting} = participant, session_pid) do
+    new_state = reattach_session(state, sid, participant, session_pid)
+    {Map.get(new_state.participants, sid), new_state}
+  end
+
+  defp maybe_reattach_reconnecting(state, _sid, participant, _new_session_pid), do: {participant, state}
+
+  defp subscription_list(state, participant_sid) do
+    case Map.get(state.subscriptions, participant_sid) do
+      nil -> []
+      subs -> Map.to_list(subs)
+    end
+  end
+
+  # D4/D5 channel: notify connected signaling sessions of a server-initiated
+  # close with a reason code. Fire-and-forget — a dead session pid is skipped.
+  defp notify_sessions_close(state, reason) do
+    Enum.each(state.participants, fn {_sid, participant} ->
+      if is_pid(participant.session_pid) and Process.alive?(participant.session_pid) do
+        send(participant.session_pid, {:server_close, reason})
+      end
+    end)
   end
 
   # --- D4: Room-state broadcast ---
@@ -546,7 +770,6 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
       "muted" => track_info.muted
     })
   end
-
   defp generate_sid(prefix) do
     prefix <> (:crypto.strong_rand_bytes(10) |> Base.encode16(case: :lower))
   end
