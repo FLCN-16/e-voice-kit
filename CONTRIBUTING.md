@@ -41,44 +41,91 @@ E-Voice-Kit features a modular, pluggable architecture. Anyone can contribute a 
 
 ### Adding an STT Provider
 1. Create a module under `lib/e_voice_kit/clients/my_provider_stt.ex`.
-2. Adopt `use EVoiceKit.Providers.STT` or `@behaviour EVoiceKit.Providers.STT`.
-3. Implement `init_stream/3`, `handle_carrier_audio/2`, and `handle_stream_message/2`:
+2. `use EVoiceKit.Providers.STT, audio_format: :pcm_16` (or `:mulaw` to stream raw G.711 μ-law).
+3. Implement the two required hooks, `build_connection/2` and `parse_speech_event/2`:
 
 ```elixir
 defmodule EVoiceKit.Clients.MyProviderSTT do
-  use EVoiceKit.Providers.STT, audio_format: :pcm_16
+  @moduledoc "Streaming WebSocket STT client for MyProvider."
 
+  use EVoiceKit.Providers.STT, audio_format: :mulaw
+
+  require Logger
+
+  defstruct session_pid: nil,
+            call_id: nil,
+            provider_state: %{}
+
+  @doc """
+  Builds the WebSocket connection for a call. The base macro opens the
+  socket, routes audio, and normalizes events using what you return here.
+  """
   @impl EVoiceKit.Providers.STT
-  def init_stream(session_pid, call_id, opts) do
-    # Open WebSocket to speech provider
-    {:ok, %{session_pid: session_pid, call_id: call_id}}
+  def build_connection(call_id, opts) do
+    api_key = opts[:api_key] || Application.get_env(:e_voice_kit, :my_provider_api_key)
+
+    if is_nil(api_key) or api_key == "" do
+      Logger.warning("[STT:#{call_id}] MY_PROVIDER_API_KEY is not configured")
+    end
+
+    url = "wss://api.myprovider.com/v1/listen?encoding=mulaw&sample_rate=8000"
+    headers = [{"Authorization", "Bearer #{api_key}"}]
+
+    {:ok, url, headers, %{}}
   end
 
+  @doc """
+  Parses one raw WebSocket frame into a canonical speech event. Returning a
+  bare vendor atom or string (e.g. "vad_started") is automatically normalized
+  via `EVoiceKit.Providers.Events`.
+  """
   @impl EVoiceKit.Providers.STT
-  def handle_stream_message({:text, json_str}, state) do
+  def parse_speech_event({:text, json_str}, state) do
     case Jason.decode(json_str) do
-      {:ok, %{"transcript" => text, "is_final" => true}} ->
-        {:transcript, text, state}
+      {:ok, %{"event" => "vad_started"}} ->
+        {:speech_started, state}
+
+      {:ok, %{"event" => "vad_ended"}} ->
+        {:speech_ended, state}
+
+      {:ok, %{"event" => "transcript", "text" => text, "final" => is_final}} ->
+        {:transcript, text, is_final, is_final, state}
 
       _ ->
-        {:noreply, state}
+        :ignore
     end
   end
+
+  def parse_speech_event({:binary, _audio}, state), do: :ignore
 end
 ```
 
-4. Register your provider in `config/config.exs` or dynamically via `config :e_voice_kit, :stt_providers, %{my_provider: EVoiceKit.Clients.MyProviderSTT}`.
+4. Optional overrides — the macro supplies defaults you can replace:
+
+```elixir
+  # Called when the provider WebSocket connects (e.g. send a session config)
+  def handle_connected(state), do: :ok
+
+  # Called on disconnect
+  def handle_disconnected(_disconnect_map, state), do: :ok
+
+  # Frame to send when the stream closes (default: :ignore)
+  def encode_close_frame(_state), do: :ignore
+```
+
+5. Register your provider in `config/config.exs` or dynamically via `config :e_voice_kit, :stt_providers, %{my_provider: EVoiceKit.Clients.MyProviderSTT}`.
+
+The base macro handles the rest: `start_link/3`, audio transcoding (G.711 μ-law ↔ 16-bit PCM), canonical event normalization (`:speech_started`, `:speech_ended`, `:transcript`), and routing messages to the call session. See `lib/e_voice_kit/providers/stt.ex` for the full contract and `lib/e_voice_kit/clients/deepgram_stt.ex` for a complete real-world client.
 
 ### Adding a TTS Provider
 1. Create a module under `lib/e_voice_kit/clients/my_provider_tts.ex`.
-2. Adopt `use EVoiceKit.Providers.TTS, audio_format: :mulaw`.
-3. Implement `init_stream/3`, `handle_synthesize_text/3`, and `handle_stream_message/2`.
-4. Ensure barge-in cancels in-flight synthesis in $< 50\text{ ms}$.
+2. `use EVoiceKit.Providers.TTS, audio_format: :mulaw`.
+3. Implement `build_connection/2`, `encode_text_frame/3` (turn text into outbound WebSocket frames), and `parse_audio_event/2` (turn inbound frames into `{:audio, bytes, state}` / `{:turn_completed, state}` events). `encode_abort_frame/1` is an optional override for barge-in cancellation.
 
 ### Adding a Carrier Transport
 1. Create a module under `lib/e_voice_kit/transports/my_carrier_websocket.ex`.
-2. Adopt `use EVoiceKit.Transports.WebSocketCarrier`.
-3. Implement `parse_incoming_event/2` and `encode_outgoing_audio/3`.
+2. `use EVoiceKit.Transports.WebSocketCarrier`.
+3. Implement the carrier wire-protocol hooks: `carrier_name/0`, `parse_start_event/2`, `parse_media_event/2`, and `encode_media_frame/2`. Playback controls (`encode_clear_frame/1`, `encode_mark_frame/2`), hangup/transfer encoders, and `init_carrier/1` have overridable defaults — see `lib/e_voice_kit/transports/websocket_carrier.ex` for the full list.
 
 ---
 
