@@ -11,13 +11,17 @@ defmodule EVoiceKit.Endpoint do
   plug(CORSPlug, origin: ["*"])
   plug(:match)
 
-  # Support both JSON and URL-encoded form data (required for Twilio webhooks)
+  # Support both JSON and URL-encoded form data (required for Twilio webhooks).
+  # The body_reader caches the raw bytes so webhook signature verification (D3)
+  # hashes exactly what the carrier sent, not the re-encoded parse.
   plug(Plug.Parsers,
     parsers: [:urlencoded, :json],
     pass: ["*/*"],
-    json_decoder: Jason
+    json_decoder: Jason,
+    body_reader: {EVoiceKit.WebhookBodyReader, :read, []}
   )
 
+  plug(EVoiceKit.Webhooks.Verification)
   plug(:dispatch)
 
   # Health Check Endpoint (liveness only — never reports down from config drift)
