@@ -64,7 +64,18 @@ defmodule EVoiceKit.SFU.Router do
     GenServer.call(router, {:subscribe, subscriber_sid, track_sid, sink_pid, opts})
   end
 
-  @doc "Returns the route table used by the media fast path."
+  @doc """
+  Stops the router deliberately, deleting its ETS route table. Used by the room
+  coordinator during room teardown (D1); owner-process exit would also destroy the
+  table, but this makes the cleanup explicit and ordered before the coordinator exits.
+  """
+  def stop(router) do
+    GenServer.stop(router)
+  end
+
+  @doc """
+  Returns the route table used by the media fast path.
+  """
   def route_table(router), do: GenServer.call(router, :route_table)
 
   @doc """
@@ -221,6 +232,13 @@ defmodule EVoiceKit.SFU.Router do
         dispatch_to_subscribers(subs, packet)
         {:noreply, state}
     end
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    if state.table, do: :ets.delete(state.table)
+
+    :ok
   end
 
   # --- Internal Helpers ---
