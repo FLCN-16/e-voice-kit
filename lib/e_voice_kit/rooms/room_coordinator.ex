@@ -16,13 +16,20 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
   alias EVoiceKit.Rooms.{Registry, Room}
   alias EVoiceKit.SFU.{Router, UpTrack}
 
+  # Grace window between marking the room terminating and the actual process exit,
+  # so join calls already in flight receive {:error, :room_closed} instead of a
+  # transport-level crash when the coordinator goes away.
+  @teardown_drain_ms 50
+
   defstruct [
     :room,
     :router_pid,
     participants: %{},
     identities: %{},
     tracks: %{},
-    monitors: %{}
+    monitors: %{},
+    terminating: false,
+    empty_timer_ref: nil
   ]
 
   # --- Child Spec & Client API ---
@@ -158,6 +165,10 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
   @impl true
   def handle_call({:join_participant, identity, opts}, _from, state) do
     cond do
+      state.terminating ->
+        # Teardown in progress: late joiners get a defined rejection, not a crash
+        {:reply, {:error, :room_closed}, state}
+
       Map.has_key?(state.identities, identity) ->
         # Idempotent re-join: return existing participant
         existing_sid = Map.get(state.identities, identity)
@@ -191,8 +202,10 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
         }
 
         Logger.info("Participant joined room #{state.room.name}: #{identity} (#{sid})")
-        {:reply, {:ok, participant}, new_state}
-    end
+
+        # 0 -> 1 transition: the room is occupied again, so the empty timer is no longer armed
+        {:reply, {:ok, participant}, maybe_cancel_empty_timer(new_state)}
+      end
   end
 
   @impl true
@@ -328,6 +341,45 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
     end
   end
 
+  # Empty-room timer expiry: deliberate teardown (D1). Phase one only marks the room
+  # terminating and schedules the actual teardown with a zero delay, so join calls already
+  # in the mailbox are answered with {:error, :room_closed} before the process exits.
+  def handle_info(:empty_room_timeout, state) do
+    cond do
+      state.terminating ->
+        {:noreply, state}
+
+      map_size(state.participants) > 0 ->
+        # Stale timer message after a re-join cancel race; the room is occupied again
+        {:noreply, %{state | empty_timer_ref: nil}}
+
+      true ->
+        Logger.info(
+          "Room #{state.room.name} (#{state.room.room_sid}) empty for #{state.room.empty_timeout}s; tearing down"
+        )
+
+        # D4/D5 hook: a server close broadcast (reason :room_empty) to connected
+        # signaling sessions belongs here once the broadcast channel exists.
+
+        # Short grace window so join calls already in flight are answered
+        # {:error, :room_closed} by the terminating guard before the process exits.
+        # Registry entry (via-tuple) is deregistered atomically by the normal exit.
+        Process.send_after(self(), :teardown, @teardown_drain_ms)
+        {:noreply, %{state | terminating: true, empty_timer_ref: nil}}
+    end
+  end
+
+  def handle_info(:teardown, state) do
+    Logger.info("Room #{state.room.name} terminated (empty)")
+
+    if is_pid(state.router_pid) do
+      Router.stop(state.router_pid)
+    end
+
+    # Normal exit: restart: :transient does not restart a cleanly exited child
+    {:stop, :normal, %{state | router_pid: nil}}
+  end
+
   @impl true
   def handle_info(_msg, state), do: {:noreply, state}
 
@@ -369,13 +421,37 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
 
         Logger.info("Participant left room #{state.room.name}: #{participant.identity}")
 
-        %{
+        new_state = %{
           state
           | participants: new_participants,
             identities: new_identities,
             tracks: new_tracks,
             monitors: cleaned_monitors
         }
+
+        # 1 -> 0 transition: arm the room's empty_timeout reaper
+        if map_size(new_participants) == 0 and not new_state.terminating do
+          arm_empty_timer(new_state)
+        else
+          new_state
+        end
+    end
+  end
+
+  defp arm_empty_timer(%{room: room} = state) do
+    # empty_timeout is in seconds; fractional values (used by tests) are honoured too
+    ref = Process.send_after(self(), :empty_room_timeout, trunc(room.empty_timeout * 1000))
+    %{state | empty_timer_ref: ref}
+  end
+
+  defp maybe_cancel_empty_timer(state) do
+    case state.empty_timer_ref do
+      nil ->
+        state
+
+      ref ->
+        Process.cancel_timer(ref)
+        %{state | empty_timer_ref: nil}
     end
   end
 
