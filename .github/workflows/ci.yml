@@ -5,14 +5,23 @@ on:
     branches:
       - main
       - develop
+      - release/production-hardening
   pull_request:
     branches:
       - main
       - develop
+      - release/production-hardening
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # The OTP/Elixir pair CI tests MUST mirror the hexpm/elixir build-stage base
+  # tag in the Dockerfile (the single source of truth). Update both together —
+  # scripts/check-beam-versions.sh fails CI on any drift.
+  ELIXIR_VERSION: '1.18.6'
+  OTP_VERSION: '27.3.4.19'
 
 jobs:
   test:
@@ -26,11 +35,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Assert CI toolchain matches Dockerfile
+        run: bash scripts/check-beam-versions.sh
+
       - name: Set up Erlang & Elixir
         uses: erlef/setup-beam@v1
         with:
-          elixir-version: '1.16.2'
-          otp-version: '26.2.3'
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
 
       - name: Cache dependencies and _build
         uses: actions/cache@v4
@@ -38,9 +50,9 @@ jobs:
           path: |
             deps
             _build
-          key: ${{ runner.os }}-mix-${{ hashFiles('mix.lock', 'mix.exs') }}
+          key: ${{ runner.os }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-mix-${{ hashFiles('mix.lock', 'mix.exs') }}
           restore-keys: |
-            ${{ runner.os }}-mix-
+            ${{ runner.os }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-mix-
 
       - name: Install Hex & Rebar
         run: |
@@ -51,7 +63,7 @@ jobs:
         run: mix deps.get
 
       - name: Compile application
-        run: mix compile
+        run: mix compile --warnings-as-errors
 
       - name: Run ExUnit test suite
         run: mix test
@@ -74,6 +86,17 @@ jobs:
           context: .
           push: false
           tags: e_voice_kit:latest
+
+      - name: Verify release image ships no test dependencies
+        # The multi-stage Dockerfile copies only the prod release into the
+        # runtime stage, so deps/ and _build/ must not exist there.
+        run: |
+          docker run --rm --entrypoint /bin/sh e_voice_kit:latest -c '
+            set -e
+            test ! -d /app/deps
+            test ! -d /app/_build
+            test -f /app/bin/e_voice_kit
+          '
 
   ci-gate:
     name: CI Status Gate (Required for Merge)
