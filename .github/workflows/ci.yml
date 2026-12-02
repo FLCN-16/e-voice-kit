@@ -85,6 +85,9 @@ jobs:
         with:
           context: .
           push: false
+          # Load the built image into the local docker store so the verify step
+          # below can run it (push: false + Buildx otherwise discards it).
+          load: true
           tags: e_voice_kit:latest
           # Load the image into the local docker daemon so the verify step
           # can run it — without this, build-push-action leaves the image
