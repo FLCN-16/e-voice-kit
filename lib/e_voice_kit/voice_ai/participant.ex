@@ -9,7 +9,6 @@ defmodule EVoiceKit.VoiceAI.Participant do
   use GenServer
   require Logger
 
-  alias EVoiceKit.Participants.Participant
   alias EVoiceKit.SFU.{Router, UpTrack}
 
   defstruct [
@@ -91,7 +90,7 @@ defmodule EVoiceKit.VoiceAI.Participant do
 
   # Inbound media from subscriber DownTrack
   @impl true
-  def handle_info({:forwarded_rtp, _track_sid, rtp_packet}, state) do
+  def handle_info({:forwarded_rtp, _track_sid, _rtp_packet}, state) do
     # Feed audio packet to VAD / STT pipeline
     # (Non-blocking: forwards packet to background speech processing worker)
     {:noreply, state}

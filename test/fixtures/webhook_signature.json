@@ -1,0 +1,45 @@
+{
+  "provenance": "Captured vectors for the D3 webhook-signature tests (test/e_voice_kit/transports/webhook_signature_test.exs). Twilio vectors computed per the documented HMAC-SHA1 recipe (https://www.twilio.com/docs/usage/webhooks/webhooks-security) over the pinned full URL plus sorted POST parameters, with the pinned test auth token. Telnyx signature produced independently with OpenSSL (openssl pkeyutl -sign -rawin, Ed25519) over the pinned 'timestamp|body' string for the pinned 32-byte public key. Vonage JWTs built per the signed-webhooks docs (HS256 bearer JWT; payload_hash = lowercase hex SHA-256 of the raw body). Invalid vectors: wrong-secret signatures, a valid signature over a different (tampered) payload, and an expired JWT.",
+  "twilio": {
+    "secret": "test-twilio-auth-token",
+    "base_url": "https://voice.example.com",
+    "status": {
+      "path": "/webhooks/twilio/status",
+      "content_type": "application/x-www-form-urlencoded",
+      "body": "CallSid=CA1234567890ABCDE&CallStatus=completed",
+      "valid_signature": "/+m2tNu8tb8fTM3vnzr+P9cGWRo=",
+      "invalid_signature": "BAbD26XmroDGFc3oCsISzu2UEfU="
+    },
+    "recording": {
+      "path": "/webhooks/twilio/recording",
+      "content_type": "application/x-www-form-urlencoded",
+      "body": "CallSid=CA1234567890ABCDE&RecordingDuration=42",
+      "valid_signature": "xA0WvrXDQFUPTdyr+qImrsbxa5U="
+    }
+  },
+  "telnyx": {
+    "public_key": "/8xs1vaNu7uftlX8SOhFVyapYF0oreoXdxuqulZeELE=",
+    "path": "/webhooks/telnyx/events",
+    "content_type": "application/json",
+    "body": "{\"data\":{\"event_type\":\"call.answered\",\"payload\":{\"call_control_id\":\"v3:teln_test_ccid\"}}}",
+    "timestamp": "1754000000",
+    "valid_signature": "LDfCFiWnvPa3j98ysgiemJjOyXQZnIuZQJax2w2IKJFPyMaj4pgHjfoL6yLu7imXOXF/l8E9tlkSPGewLBxIAA==",
+    "signature_over_other_payload": "x0bmZyjWpzsptFpuHbMh+bH9b/u1R81NnzS4qCdRWqiaeSs0iQD9i6XkqlvQ8WAD2ZUwNK5zphVQNyb3HxhtAw=="
+  },
+  "vonage": {
+    "secret": "test-vonage-signature-secret",
+    "path": "/webhooks/vonage/events",
+    "content_type": "application/json",
+    "body": "{\"uuid\":\"aaaaaaaa-bbbb-cccc-dddd-0123456789ab\",\"status\":\"completed\"}",
+    "claims": {
+      "exp": 4102444800,
+      "api_key": "test-api-key",
+      "payload_hash": "1ce0f3cedcbb34d9f701c84da39731577cc3d6306b3bc2f608a4442ceef4d54b"
+    },
+    "expired_claims": {
+      "exp": 1000000000,
+      "api_key": "test-api-key",
+      "payload_hash": "1ce0f3cedcbb34d9f701c84da39731577cc3d6306b3bc2f608a4442ceef4d54b"
+    }
+  }
+}

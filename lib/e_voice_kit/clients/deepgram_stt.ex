@@ -12,7 +12,11 @@ defmodule EVoiceKit.Clients.DeepgramSTT do
   use WebSockex
   require Logger
 
+  alias EVoiceKit.Pipeline.BoundedQueue
+
   @deepgram_host "api.deepgram.com"
+  # Mailbox bound label for D6 telemetry.
+  @queue_name "stt.deepgram"
 
   defstruct session_pid: nil,
             call_id: nil
@@ -25,7 +29,9 @@ defmodule EVoiceKit.Clients.DeepgramSTT do
     api_key = opts[:api_key] || Application.get_env(:e_voice_kit, :deepgram_api_key)
 
     if is_nil(api_key) or api_key == "" do
-      Logger.warning("[STT:#{call_id}] DEEPGRAM_API_KEY is not configured; running in mock/offline mode")
+      Logger.warning(
+        "[STT:#{call_id}] DEEPGRAM_API_KEY is not configured; running in mock/offline mode"
+      )
     end
 
     params =
@@ -58,7 +64,10 @@ defmodule EVoiceKit.Clients.DeepgramSTT do
   """
   @impl EVoiceKit.Providers.STT
   def send_audio(pid, chunk) when is_binary(chunk) do
-    WebSockex.send_frame(pid, {:binary, chunk})
+    case BoundedQueue.admit(pid, @queue_name, :outbound_audio, :stt_client) do
+      :ok -> WebSockex.send_frame(pid, {:binary, chunk})
+      error -> error
+    end
   end
 
   @doc """
@@ -131,7 +140,10 @@ defmodule EVoiceKit.Clients.DeepgramSTT do
     speech_final = Map.get(results, "speech_final", false)
 
     if transcript != "" do
-      send(state.session_pid, {:stt_transcript, state.call_id, transcript, is_final, speech_final})
+      send(
+        state.session_pid,
+        {:stt_transcript, state.call_id, transcript, is_final, speech_final}
+      )
     end
   end
 

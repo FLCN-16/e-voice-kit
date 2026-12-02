@@ -1,6 +1,7 @@
 defmodule EVoiceKit.Rooms.RoomCoordinatorTest do
   use ExUnit.Case, async: true
 
+  alias EVoiceKit.Participants.Participant
   alias EVoiceKit.Rooms.RoomCoordinator
 
   setup do
@@ -67,7 +68,7 @@ defmodule EVoiceKit.Rooms.RoomCoordinatorTest do
       assert :ok = RoomCoordinator.unpublish_track(coord, track_sid)
     end
 
-    test "cleans up participant when session process dies", %{coordinator: coord} do
+    test "holds participant in :reconnecting when session process dies (D5)", %{coordinator: coord} do
       # Spawn a temporary process representing participant session
       test_session = spawn(fn -> receive do: (:stop -> :ok) end)
 
@@ -78,8 +79,14 @@ defmodule EVoiceKit.Rooms.RoomCoordinatorTest do
       Process.exit(test_session, :kill)
       :timer.sleep(20)
 
-      # Coordinator should automatically remove dead participant
-      assert length(RoomCoordinator.list_participants(coord)) == 0
+      # D5: an unclean drop (no goodbye) parks the participant in :reconnecting
+      # instead of removing them — membership, tracks and subscriptions are held
+      # for the reconnect window. Window-expiry teardown and resume are covered
+      # by the signaling reconnect tests.
+      assert [%Participant{participant_sid: sid, state: :reconnecting}] =
+               RoomCoordinator.list_participants(coord)
+
+      assert sid == user.participant_sid
     end
 
     test "isolates identical room names across tenants" do
@@ -102,6 +109,140 @@ defmodule EVoiceKit.Rooms.RoomCoordinatorTest do
       assert {:ok, pid} = RoomCoordinator.start_link({room_name, [max_participants: 5]})
       assert is_pid(pid)
       assert is_pid(RoomCoordinator.get_router(pid))
+    end
+  end
+
+  # Broadcast sink standing in for a signaling session (D4): forwards every
+  # {:room_broadcast, type, payload} to the test process, tagged with its pid.
+  # Unlinked on purpose — a killed collector must not take the test down.
+  defp start_collector do
+    parent = self()
+
+    spawn(fn ->
+      collector_loop(parent)
+    end)
+  end
+
+  defp collector_loop(parent) do
+    receive do
+      {:room_broadcast, type, payload} ->
+        send(parent, {:broadcast, self(), type, payload})
+        collector_loop(parent)
+
+      :stop ->
+        :ok
+    end
+  end
+
+  defp drain_broadcasts do
+    receive do
+      {:broadcast, _, _, _} -> drain_broadcasts()
+    after
+      0 -> :ok
+    end
+  end
+
+  describe "room-state broadcast (D4)" do
+    test "broadcasts participant_joined to all sessions on join", %{coordinator: coord, room_name: room_name} do
+      c1 = start_collector()
+      c2 = start_collector()
+
+      assert {:ok, _alice} = RoomCoordinator.join_participant(coord, "alice", session_pid: c1)
+      assert {:ok, _bob} = RoomCoordinator.join_participant(coord, "bob", session_pid: c2)
+
+      # The earlier session hears about the later join; each joiner is told
+      # about its own admission too. Payload shape per the D4 contract.
+      assert_receive {:broadcast, ^c1, :participant_joined,
+                      %{"room" => ^room_name, "participant" => %{"identity" => "alice", "metadata" => %{}}}}
+
+      assert_receive {:broadcast, ^c1, :participant_joined,
+                      %{"room" => ^room_name, "participant" => %{"identity" => "bob", "metadata" => %{}}}}
+
+      assert_receive {:broadcast, ^c2, :participant_joined,
+                      %{"room" => ^room_name, "participant" => %{"identity" => "bob", "metadata" => %{}}}}
+    end
+
+    test "broadcasts track_published and track_unpublished on publish/unpublish", %{
+      coordinator: coord,
+      room_name: room_name
+    } do
+      c1 = start_collector()
+      c2 = start_collector()
+
+      assert {:ok, alice} = RoomCoordinator.join_participant(coord, "alice", session_pid: c1)
+      assert {:ok, _} = RoomCoordinator.join_participant(coord, "bob", session_pid: c2)
+      drain_broadcasts()
+
+      assert {:ok, track_sid} =
+               RoomCoordinator.publish_track(coord, alice.participant_sid, %{kind: "audio"})
+
+      assert_receive {:broadcast, ^c2, :track_published,
+                      %{
+                        "room" => ^room_name,
+                        "participant" => %{"identity" => "alice"},
+                        "track" => %{"sid" => ^track_sid, "type" => "audio", "muted" => false}
+                      }}
+
+      assert :ok = RoomCoordinator.unpublish_track(coord, track_sid)
+
+      assert_receive {:broadcast, ^c2, :track_unpublished,
+                      %{
+                        "room" => ^room_name,
+                        "participant" => %{"identity" => "alice"},
+                        "track" => %{"sid" => ^track_sid, "type" => "audio", "muted" => false}
+                      }}
+    end
+
+    test "broadcasts implicit track_unpublished then participant_left on leave", %{
+      coordinator: coord,
+      room_name: room_name
+    } do
+      c1 = start_collector()
+      c2 = start_collector()
+
+      assert {:ok, alice} = RoomCoordinator.join_participant(coord, "alice", session_pid: c1)
+      assert {:ok, _} = RoomCoordinator.join_participant(coord, "bob", session_pid: c2)
+
+      assert {:ok, track_sid} =
+               RoomCoordinator.publish_track(coord, alice.participant_sid, %{kind: "audio"})
+
+      drain_broadcasts()
+
+      assert :ok = RoomCoordinator.leave_participant(coord, alice.participant_sid)
+
+      # Tracks disappear before the participant does
+      assert_receive {:broadcast, ^c2, :track_unpublished,
+                      %{"room" => ^room_name, "track" => %{"sid" => ^track_sid}}}
+
+      assert_receive {:broadcast, ^c2, :participant_left,
+                      %{"room" => ^room_name, "participant" => %{"identity" => "alice"}}}
+
+      refute_receive {:broadcast, ^c2, :participant_joined, _}
+    end
+
+    test "skips dead session pids without erroring the broadcast", %{coordinator: coord} do
+      c1 = start_collector()
+      c2 = start_collector()
+
+      assert {:ok, alice} = RoomCoordinator.join_participant(coord, "alice", session_pid: c1)
+      assert {:ok, _bob} = RoomCoordinator.join_participant(coord, "bob", session_pid: c2)
+
+      # c2 dies without a clean leave; D5 parks bob in :reconnecting (membership
+      # held for the reconnect window), so no participant_left is broadcast at
+      # drop time — it arrives only if the window expires.
+      Process.exit(c2, :kill)
+
+      refute_receive {:broadcast, ^c1, :participant_left, _}, 200
+
+      drain_broadcasts()
+
+      # Publishing still fans out to the surviving session — no error, no dead
+      # pid: bob's dead session in the broadcast list is silently skipped
+      assert {:ok, track_sid} =
+               RoomCoordinator.publish_track(coord, alice.participant_sid, %{kind: "audio"})
+
+      assert_receive {:broadcast, ^c1, :track_published, %{"track" => %{"sid" => ^track_sid}}}
+      refute_receive {:broadcast, _, :track_published, _}
     end
   end
 end

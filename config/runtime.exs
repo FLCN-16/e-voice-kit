@@ -16,8 +16,12 @@ end
 
 parse_agent_json = fn env_name ->
   case System.get_env(env_name) do
-    nil -> %{}
-    "" -> %{}
+    nil ->
+      %{}
+
+    "" ->
+      %{}
+
     value ->
       case Jason.decode(value) do
         {:ok, map} when is_map(map) -> map
@@ -41,7 +45,8 @@ app_config = [
       "DEFAULT_SYSTEM_PROMPT",
       "You are a helpful, friendly phone assistant. Keep your responses short and conversational, usually 1 to 2 spoken sentences."
     ),
-  default_greeting: System.get_env("DEFAULT_GREETING", "Hello! Thanks for calling. How can I help you today?"),
+  default_greeting:
+    System.get_env("DEFAULT_GREETING", "Hello! Thanks for calling. How can I help you today?"),
 
   # External Bridge IPC (only when BRAIN_MODE=bridge)
   brain_bridge_url: System.get_env("BRAIN_BRIDGE_URL", "ws://localhost:3000/voice-bridge"),
@@ -55,19 +60,14 @@ app_config = [
   # 3. LLM Providers
   groq_api_key: System.get_env("GROQ_API_KEY"),
   groq_model: System.get_env("GROQ_MODEL", "llama-3.3-70b-versatile"),
-
   cerebras_api_key: System.get_env("CEREBRAS_API_KEY"),
   cerebras_model: System.get_env("CEREBRAS_MODEL", "llama3.1-8b"),
-
   openai_api_key: System.get_env("OPENAI_API_KEY"),
   openai_model: System.get_env("OPENAI_MODEL", "gpt-4o-mini"),
-
   anthropic_api_key: System.get_env("ANTHROPIC_API_KEY"),
   anthropic_model: System.get_env("ANTHROPIC_MODEL", "claude-3-5-haiku-20241022"),
-
   deepseek_api_key: System.get_env("DEEPSEEK_API_KEY"),
   deepseek_model: System.get_env("DEEPSEEK_MODEL", "deepseek-chat"),
-
   ollama_base_url: System.get_env("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
   ollama_model: System.get_env("OLLAMA_MODEL", "llama3.1"),
 
@@ -103,7 +103,17 @@ app_config = [
   sarvam_stt_language: System.get_env("SARVAM_STT_LANGUAGE", "hi-IN"),
   sarvam_tts_model: System.get_env("SARVAM_TTS_MODEL", "bulbul:v3"),
   sarvam_tts_language: System.get_env("SARVAM_TTS_LANGUAGE", "hi-IN"),
-  sarvam_tts_speaker: System.get_env("SARVAM_TTS_SPEAKER", "simran")
+  sarvam_tts_speaker: System.get_env("SARVAM_TTS_SPEAKER", "simran"),
+
+  # 5. Carrier webhook signature verification (D3). All fail-closed: a carrier
+  # route rejects with 403 while its secret/key is unset.
+  twilio_auth_token: System.get_env("TWILIO_AUTH_TOKEN"),
+  # Externally visible origin Twilio signed (scheme + host), e.g.
+  # "https://voice.example.com". Required behind a TLS-terminating proxy.
+  twilio_webhook_base_url: System.get_env("TWILIO_WEBHOOK_BASE_URL"),
+  telnyx_public_key: System.get_env("TELNYX_PUBLIC_KEY"),
+  telnyx_webhook_tolerance: String.to_integer(System.get_env("TELNYX_WEBHOOK_TOLERANCE", "300")),
+  vonage_api_signature_secret: System.get_env("VONAGE_API_SIGNATURE_SECRET")
 ]
 
 # Set primary config for :e_voice_kit

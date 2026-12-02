@@ -6,6 +6,16 @@ defmodule EVoiceKit.SFU.Router do
   Uses an ETS table for lock-free, concurrent route lookups, bypassing the GenServer mailbox
   on the media packet path. Dispatches packets asynchronously with slow-subscriber drop policies.
 
+  ## Slow-subscriber cap (spec D6)
+
+  The inbound packet path uses mailbox-depth flow control: a subscriber whose sink
+  mailbox holds more than `@max_subscriber_queue_len` (500) messages has its packets
+  dropped instead of forwarded. This is deliberate — replacing mailbox-depth flow
+  control with RTCP-based feedback (NACK/PLI/bandwidth estimation) is media-foundations
+  work and is out of scope. Every such drop emits a `[:sfu, :packet_dropped]` telemetry
+  event with `reason: :slow_subscriber`, the `track_sid`, `subscriber_sid` and the
+  observed `queue_len`.
+
   See `docs/ELIXIR_REALTIME_SERVER_TECHNICAL_DESIGN.md` (Section 16) and `docs/adr/0008-track-forwarder-ownership-and-concurrency.md`.
   """
 
@@ -13,7 +23,12 @@ defmodule EVoiceKit.SFU.Router do
   require Logger
 
   alias EVoiceKit.SFU.{DownTrack, PacketMapper, UpTrack}
+  alias EVoiceKit.Telemetry
 
+  # Inbound slow-subscriber cap: subscribers whose sink mailbox exceeds this depth
+  # have forwarded packets dropped (with a `[:sfu, :packet_dropped]` telemetry event)
+  # rather than buffered unboundedly. Mailbox-depth flow control is kept per spec D6;
+  # RTCP-based feedback is deferred to the media-foundations build.
   @max_subscriber_queue_len 500
 
   defstruct [
@@ -49,7 +64,18 @@ defmodule EVoiceKit.SFU.Router do
     GenServer.call(router, {:subscribe, subscriber_sid, track_sid, sink_pid, opts})
   end
 
-  @doc "Returns the route table used by the media fast path."
+  @doc """
+  Stops the router deliberately, deleting its ETS route table. Used by the room
+  coordinator during room teardown (D1); owner-process exit would also destroy the
+  table, but this makes the cleanup explicit and ordered before the coordinator exits.
+  """
+  def stop(router) do
+    GenServer.stop(router)
+  end
+
+  @doc """
+  Returns the route table used by the media fast path.
+  """
   def route_table(router), do: GenServer.call(router, :route_table)
 
   @doc """
@@ -208,6 +234,13 @@ defmodule EVoiceKit.SFU.Router do
     end
   end
 
+  @impl true
+  def terminate(_reason, state) do
+    if state.table, do: :ets.delete(state.table)
+
+    :ok
+  end
+
   # --- Internal Helpers ---
 
   defp dispatch_to_subscribers(subs, packet) when is_map(subs) do
@@ -217,6 +250,17 @@ defmodule EVoiceKit.SFU.Router do
         case Process.info(down_track.sink_pid, :message_queue_len) do
           {:message_queue_len, len} when len > @max_subscriber_queue_len ->
             # Drop packet for slow subscriber to avoid unbounded memory buffer
+            # D6 emitted this inline; D7 routes it through the shared
+            # Telemetry contract (same event name, queue_len as measurement).
+            Telemetry.sfu_packet_dropped(
+              %{
+                track_sid: down_track.track_sid,
+                subscriber_sid: down_track.subscriber_sid,
+                reason: :slow_subscriber
+              },
+              len
+            )
+
             :dropped_slow_subscriber
 
           _ ->
@@ -228,8 +272,4 @@ defmodule EVoiceKit.SFU.Router do
   end
 
   defp dispatch_to_subscribers(_, _), do: :ok
-
-  defp generate_id(prefix) do
-    prefix <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
-  end
 end

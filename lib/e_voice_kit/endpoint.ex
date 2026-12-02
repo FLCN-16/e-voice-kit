@@ -1,3 +1,4 @@
+
 defmodule EVoiceKit.Endpoint do
   @moduledoc """
   HTTP and WebSocket router for incoming carrier webhooks and media streams.
@@ -11,16 +12,20 @@ defmodule EVoiceKit.Endpoint do
   plug(CORSPlug, origin: ["*"])
   plug(:match)
 
-  # Support both JSON and URL-encoded form data (required for Twilio webhooks)
+  # Support both JSON and URL-encoded form data (required for Twilio webhooks).
+  # The body_reader caches the raw bytes so webhook signature verification (D3)
+  # hashes exactly what the carrier sent, not the re-encoded parse.
   plug(Plug.Parsers,
     parsers: [:urlencoded, :json],
     pass: ["*/*"],
-    json_decoder: Jason
+    json_decoder: Jason,
+    body_reader: {EVoiceKit.WebhookBodyReader, :read, []}
   )
 
+  plug(EVoiceKit.Webhooks.Verification)
   plug(:dispatch)
 
-  # Health Check Endpoint
+  # Health Check Endpoint (liveness only — never reports down from config drift)
   get "/health" do
     active_calls = EVoiceKit.active_calls_count()
 
@@ -33,6 +38,19 @@ defmodule EVoiceKit.Endpoint do
     conn
     |> put_resp_content_type("application/json")
     |> send_resp(200, Jason.encode!(response))
+  end
+
+  # Readiness Probe — gates a node out of load-balancer rotation when it cannot
+  # serve traffic (dev-default secret, dead registry, unconfigured providers).
+  get "/ready" do
+    {ready?, checks} = EVoiceKit.Health.ready()
+
+    status = if ready?, do: 200, else: 503
+    body = %{"status" => if(ready?, do: "ready", else: "not_ready"), "checks" => checks}
+
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(status, Jason.encode!(body))
   end
 
   # Inbound Twilio Media Stream WebSocket
@@ -94,23 +112,42 @@ defmodule EVoiceKit.Endpoint do
     |> send_resp(200, twiml)
   end
 
-  # Dynamic Call Reconfiguration Endpoint
+  # Dynamic Call Reconfiguration Endpoint.
+  #
+  # D2: this endpoint hot-swaps providers and injects prompts on a live call,
+  # so it is guarded by the same issuer key as token issuance, and call_id is
+  # validated against a bounded UUID-charset format before use.
   post "/calls/:call_id/reconfigure" do
-    case EVoiceKit.reconfigure_call(call_id, conn.body_params) do
-      :ok ->
-        conn
-        |> put_resp_content_type("application/json")
-        |> send_resp(200, Jason.encode!(%{"status" => "reconfigured", "call_id" => call_id}))
+    cond do
+      not authorized_issuer?(conn) ->
+        EVoiceKit.Telemetry.webhook_rejected(%{route: "/calls/:call_id/reconfigure", reason: :issuer_unauthorized})
 
-      {:error, :not_found} ->
         conn
         |> put_resp_content_type("application/json")
-        |> send_resp(404, Jason.encode!(%{"error" => "call_not_found"}))
+        |> send_resp(401, Jason.encode!(%{"error" => "issuer_unauthorized"}))
 
-      {:error, reason} ->
+      not valid_call_id?(call_id) ->
         conn
         |> put_resp_content_type("application/json")
-        |> send_resp(400, Jason.encode!(%{"error" => to_string(reason)}))
+        |> send_resp(400, Jason.encode!(%{"error" => "invalid_call_id"}))
+
+      true ->
+        case EVoiceKit.reconfigure_call(call_id, conn.body_params) do
+          :ok ->
+            conn
+            |> put_resp_content_type("application/json")
+            |> send_resp(200, Jason.encode!(%{"status" => "reconfigured", "call_id" => call_id}))
+
+          {:error, :not_found} ->
+            conn
+            |> put_resp_content_type("application/json")
+            |> send_resp(404, Jason.encode!(%{"error" => "call_not_found"}))
+
+          {:error, reason} ->
+            conn
+            |> put_resp_content_type("application/json")
+            |> send_resp(400, Jason.encode!(%{"error" => to_string(reason)}))
+        end
     end
   end
 
@@ -169,13 +206,34 @@ defmodule EVoiceKit.Endpoint do
   end
 
   # Fallback 404
-  # Native WebRTC SFU Signaling WebSocket Endpoint
+  # Native WebRTC SFU Signaling WebSocket Endpoint.
+  #
+  # D2: the token is verified BEFORE the socket is accepted — an invalid,
+  # expired or missing token is rejected at upgrade with HTTP 401 and a
+  # machine-readable error code, so no session process is ever spawned for an
+  # unauthenticated connection. The verified token still flows into
+  # Signaling.Session so `join_room` keeps working unchanged.
+  #
+  # BREAKING (deployment-coordinated): clients must pass the token in the
+  # query string (`?token=...` or `?access_token=...`).
   get "/rtc/v1" do
-    token = conn.query_params["token"]
+    conn = fetch_query_params(conn)
+    token = conn.query_params["token"] || conn.query_params["access_token"]
 
-    conn
-    |> WebSockAdapter.upgrade(EVoiceKit.Signaling.WebSocket, [token: token], timeout: :infinity)
-    |> halt()
+    case EVoiceKit.Auth.Token.verify(token) do
+      {:ok, _claims} ->
+        conn
+        |> WebSockAdapter.upgrade(EVoiceKit.Signaling.WebSocket, [token: token], timeout: :infinity)
+        |> halt()
+
+      {:error, reason} ->
+        EVoiceKit.Telemetry.webhook_rejected(%{route: "/rtc/v1", reason: reason})
+
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(401, Jason.encode!(%{"error" => "invalid_token", "reason" => token_error_reason(reason)}))
+        |> halt()
+    end
   end
 
   # Public, rate-limited credential for the fixed browser demo room. Nginx exposes
@@ -220,13 +278,7 @@ defmodule EVoiceKit.Endpoint do
   # Token issuance for tenant applications is a backend-only operation. The issuer key must never be shipped
   # to browser/mobile clients; end users receive short-lived tokens from their backend.
   post "/rtc/v1/token" do
-    configured_issuer_key = System.get_env("EVK_TOKEN_ISSUER_KEY")
-    provided_issuer_key = Plug.Conn.get_req_header(conn, "x-evk-issuer-key") |> List.first()
-
-    authorized =
-      is_binary(configured_issuer_key) and byte_size(configured_issuer_key) >= 32 and
-        is_binary(provided_issuer_key) and
-        Plug.Crypto.secure_compare(configured_issuer_key, provided_issuer_key)
+    authorized = authorized_issuer?(conn)
 
     params = conn.body_params
     tenant_id = params["tenant_id"]
@@ -244,6 +296,11 @@ defmodule EVoiceKit.Endpoint do
 
     cond do
       not authorized ->
+        EVoiceKit.Telemetry.webhook_rejected(%{
+          route: "/rtc/v1/token",
+          reason: :issuer_unauthorized
+        })
+
         conn |> put_resp_content_type("application/json") |> send_resp(401, Jason.encode!(%{"error" => "issuer_unauthorized"}))
 
       not valid_request ->
@@ -282,4 +339,31 @@ defmodule EVoiceKit.Endpoint do
   match _ do
     send_resp(conn, 404, "Not Found")
   end
+
+  # --- D2 trust-boundary helpers ---
+
+  # Same guard as token issuance: the caller must present the configured
+  # EVK_TOKEN_ISSUER_KEY (>= 32 bytes) in the x-evk-issuer-key header,
+  # compared in constant time.
+  defp authorized_issuer?(conn) do
+    configured_issuer_key = System.get_env("EVK_TOKEN_ISSUER_KEY")
+    provided_issuer_key = Plug.Conn.get_req_header(conn, "x-evk-issuer-key") |> List.first()
+
+    is_binary(configured_issuer_key) and byte_size(configured_issuer_key) >= 32 and
+      is_binary(provided_issuer_key) and
+      Plug.Crypto.secure_compare(configured_issuer_key, provided_issuer_key)
+  end
+
+  # call_id is a string key everywhere; it must stay within the UUID charset
+  # (8-64 chars of hex digits and dashes) so no atom is ever created from
+  # request input.
+  @call_id_format ~r/^[0-9a-fA-F-]{8,64}$/
+
+  defp valid_call_id?(call_id) when is_binary(call_id), do: Regex.match?(@call_id_format, call_id)
+  defp valid_call_id?(_), do: false
+
+  # Token.verify errors are atoms for known failures but can be opaque structs
+  # (e.g. a Jason.DecodeError from a malformed token payload) — render either.
+  defp token_error_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp token_error_reason(reason), do: inspect(reason)
 end
