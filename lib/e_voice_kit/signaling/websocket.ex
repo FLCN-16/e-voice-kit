@@ -11,6 +11,11 @@ defmodule EVoiceKit.Signaling.WebSocket do
 
   alias EVoiceKit.Signaling.Session
 
+  # D2: when the session exceeds the client_hello deadline the connection is
+  # closed with this defined policy code (4000-4999 application range) so
+  # clients can distinguish it from a network drop.
+  @hello_deadline_close_code 4400
+
   @impl true
   def init(opts) do
     # This init runs in the Bandit WebSocket connection process, so `self()` is
@@ -47,6 +52,12 @@ defmodule EVoiceKit.Signaling.WebSocket do
   @impl true
   def handle_info({:push_message, binary}, state) do
     {:push, {:binary, binary}, state}
+  end
+
+  @impl true
+  def handle_info(:hello_deadline_exceeded, state) do
+    Logger.warning("Closing signaling connection: client_hello deadline exceeded (code #{@hello_deadline_close_code})")
+    {:stop, :normal, @hello_deadline_close_code, state}
   end
 
   @impl true

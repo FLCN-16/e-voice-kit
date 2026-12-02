@@ -635,8 +635,20 @@ defmodule EVoiceKit.Pipeline.Session do
       "bridge" -> :bridge
       "http" -> :http
       "http_stream" -> :http
-      _ -> String.to_atom(val)
+      # D2: never create atoms from request input — an unbounded atom table is
+      # a node-killer. Unknown provider strings resolve to an existing atom or
+      # are rejected.
+      _ -> safe_existing_atom(val)
     end
+  end
+
+  defp safe_existing_atom(val) do
+    case String.trim(val) do
+      trimmed when byte_size(trimmed) <= 255 -> String.to_existing_atom(trimmed)
+      _ -> raise ArgumentError, "unknown provider: #{inspect(val)}"
+    end
+  rescue
+    ArgumentError -> raise ArgumentError, "unknown provider: #{inspect(val)}"
   end
 
   defp speak_goodbye_or_hangup(state) do
