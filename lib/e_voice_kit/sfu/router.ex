@@ -6,6 +6,16 @@ defmodule EVoiceKit.SFU.Router do
   Uses an ETS table for lock-free, concurrent route lookups, bypassing the GenServer mailbox
   on the media packet path. Dispatches packets asynchronously with slow-subscriber drop policies.
 
+  ## Slow-subscriber cap (spec D6)
+
+  The inbound packet path uses mailbox-depth flow control: a subscriber whose sink
+  mailbox holds more than `@max_subscriber_queue_len` (500) messages has its packets
+  dropped instead of forwarded. This is deliberate — replacing mailbox-depth flow
+  control with RTCP-based feedback (NACK/PLI/bandwidth estimation) is media-foundations
+  work and is out of scope. Every such drop emits a `[:sfu, :packet_dropped]` telemetry
+  event with `reason: :slow_subscriber`, the `track_sid`, `subscriber_sid` and the
+  observed `queue_len`.
+
   See `docs/ELIXIR_REALTIME_SERVER_TECHNICAL_DESIGN.md` (Section 16) and `docs/adr/0008-track-forwarder-ownership-and-concurrency.md`.
   """
 
@@ -14,6 +24,10 @@ defmodule EVoiceKit.SFU.Router do
 
   alias EVoiceKit.SFU.{DownTrack, PacketMapper, UpTrack}
 
+  # Inbound slow-subscriber cap: subscribers whose sink mailbox exceeds this depth
+  # have forwarded packets dropped (with a `[:sfu, :packet_dropped]` telemetry event)
+  # rather than buffered unboundedly. Mailbox-depth flow control is kept per spec D6;
+  # RTCP-based feedback is deferred to the media-foundations build.
   @max_subscriber_queue_len 500
 
   defstruct [
@@ -217,6 +231,13 @@ defmodule EVoiceKit.SFU.Router do
         case Process.info(down_track.sink_pid, :message_queue_len) do
           {:message_queue_len, len} when len > @max_subscriber_queue_len ->
             # Drop packet for slow subscriber to avoid unbounded memory buffer
+            :telemetry.execute([:sfu, :packet_dropped], %{count: 1}, %{
+              reason: :slow_subscriber,
+              track_sid: down_track.track_sid,
+              subscriber_sid: down_track.subscriber_sid,
+              queue_len: len
+            })
+
             :dropped_slow_subscriber
 
           _ ->

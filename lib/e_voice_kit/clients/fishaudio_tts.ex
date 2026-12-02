@@ -13,8 +13,11 @@ defmodule EVoiceKit.Clients.FishAudioTTS do
   require Logger
 
   alias EVoiceKit.Codec.G711
+  alias EVoiceKit.Pipeline.BoundedQueue
 
   @fish_endpoint "https://api.fish.audio/v1/tts"
+  # Mailbox bound label for D6 telemetry.
+  @queue_name "tts.fishaudio"
   @default_model "s2.1-pro"
 
   defstruct session_pid: nil,
@@ -37,7 +40,10 @@ defmodule EVoiceKit.Clients.FishAudioTTS do
   """
   @impl EVoiceKit.Providers.TTS
   def stream_text(pid, text, continue? \\ true) when is_binary(text) do
-    GenServer.cast(pid, {:stream_text, text, continue?})
+    case BoundedQueue.admit(pid, @queue_name, :outbound_text, :tts_client) do
+      :ok -> GenServer.cast(pid, {:stream_text, text, continue?})
+      error -> error
+    end
   end
 
   @doc """
@@ -91,7 +97,8 @@ defmodule EVoiceKit.Clients.FishAudioTTS do
           %{
             "text" => text,
             "format" => "pcm",
-            "sample_rate" => 8000, # 8kHz telephony PCM
+            # 8kHz telephony PCM
+            "sample_rate" => 8000,
             "latency" => "balanced"
           }
           |> maybe_put_reference_id(voice_id)
@@ -131,7 +138,10 @@ defmodule EVoiceKit.Clients.FishAudioTTS do
 
   @impl true
   def handle_cast(:abort_generation, state) do
-    Logger.debug("[FishAudio:#{state.call_id}] Aborting in-flight Fish Audio generation on barge-in")
+    Logger.debug(
+      "[FishAudio:#{state.call_id}] Aborting in-flight Fish Audio generation on barge-in"
+    )
+
     state = cancel_current_task(state)
     {:noreply, state}
   end
