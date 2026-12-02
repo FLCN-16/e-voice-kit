@@ -2,7 +2,7 @@
 
 The ultra-low-latency, 100% pure Elixir real-time Voice AI platform.
 
-Built on the Erlang BEAM virtual machine, E-Voice-Kit delivers sub-800ms turn latency, sub-50ms barge-in interruptions, and handles tens of thousands of concurrent telephone calls on a single node.
+Built on the Erlang BEAM virtual machine, E-Voice-Kit is designed for low turn latency and responsive barge-in, targeting sub-800ms turn latency and sub-50ms barge-in interruptions, and to handle tens of thousands of concurrent telephone calls on a single node. (These are design targets; no benchmarks are published in this repository.)
 
 It can run as a **completely self-contained, standalone Voice AI agent** (with built-in streaming LLM inference, sentence chunking, tool calling, and speech processing) or connect to an external microservice backend via duplex WebSocket IPC.
 
@@ -66,7 +66,7 @@ EVoiceKit.Pipeline.Session (GenServer per live call)
 
 ### Key Modules:
 * **`EVoiceKit.Codec.G711`**: Native Elixir binary pattern-matching decoder/encoder for 8kHz μ-law (PCMU) to 16-bit linear PCM. Zero external C dependencies.
-* **`EVoiceKit.Pipeline.Session`**: State machine managing turn boundaries, conversational fillers, and sub-50ms barge-in interruptions.
+* **`EVoiceKit.Pipeline.Session`**: State machine managing turn boundaries, conversational fillers, and barge-in interruptions.
 * **`EVoiceKit.Pipeline.Buffer`**: Frame packetizer for 20ms (160-byte) audio streaming with instant flush capabilities.
 * **`EVoiceKit.Transports.TwilioWebSocket`**: Inbound WebSocket handler compatible with Twilio Media Streams.
 * **`EVoiceKit.Transports.TelnyxWebSocket`**: Inbound WebSocket handler compatible with Telnyx Media Streams.
@@ -178,7 +178,7 @@ When a caller requests a language or persona change (e.g. *"Can you speak in Hin
   "speaker": "meera"
 }
 ```
-The call session terminates the previous STT/TTS child clients and launches the new ones in **< 50ms**, while telephony audio continues uninterrupted.
+The call session terminates the previous STT/TTS child clients and launches the new ones while telephony audio continues uninterrupted.
 
 ### 3. Mid-Call Hot-Swap via REST API
 ```bash
@@ -206,7 +206,7 @@ EVoiceKit.reconfigure_call("call_stream_id", %{
 E-Voice-Kit resolves multi-tenancy and assistant configuration across all channels:
 
 1. **Telephony Ingress (Twilio / Telnyx / Vonage):**
-   * Uses Dialed Number Identification Service (DNIS): `To` dialed phone number maps to tenant and assistant in PostgreSQL.
+   * Uses Dialed Number Identification Service (DNIS): the `To` dialed phone number is used as the tenant and assistant identifier. `EVoiceKit.Endpoint` passes `tenant_id` and `assistant_id` through to the call session as-is — there is no built-in tenant store; mapping a dialed number to configuration is left to your backend or the Brain Bridge handshake.
    * `POST /twiml` injects `tenant_id` and `assistant_id` as `<Parameter>` tags into the media stream.
 
 2. **Direct SIP Trunks (RFC 3261):**
