@@ -86,6 +86,10 @@ jobs:
           context: .
           push: false
           tags: e_voice_kit:latest
+          # Load the image into the local docker daemon so the verify step
+          # can run it — without this, build-push-action leaves the image
+          # only in the build cache and `docker run` cannot find it.
+          load: true
 
       - name: Verify release image ships no test dependencies
         # The multi-stage Dockerfile copies only the prod release into the

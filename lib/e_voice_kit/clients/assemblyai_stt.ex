@@ -14,6 +14,10 @@ defmodule EVoiceKit.Clients.AssemblyAISTT do
   use WebSockex
   require Logger
   alias EVoiceKit.Codec.G711
+  alias EVoiceKit.Pipeline.BoundedQueue
+
+  # Mailbox bound label for D6 telemetry.
+  @queue_name "stt.assemblyai"
 
   @default_host "api.assemblyai.com"
 
@@ -50,9 +54,15 @@ defmodule EVoiceKit.Clients.AssemblyAISTT do
   """
   @impl EVoiceKit.Providers.STT
   def send_audio(pid, mulaw_chunk) when is_binary(mulaw_chunk) do
-    # AssemblyAI expects 16-bit signed little-endian linear PCM
-    pcm_audio = G711.decode_mulaw(mulaw_chunk)
-    WebSockex.send_frame(pid, {:binary, pcm_audio})
+    case BoundedQueue.admit(pid, @queue_name, :outbound_audio, :stt_client) do
+      :ok ->
+        # AssemblyAI expects 16-bit signed little-endian linear PCM
+        pcm_audio = G711.decode_mulaw(mulaw_chunk)
+        WebSockex.send_frame(pid, {:binary, pcm_audio})
+
+      error ->
+        error
+    end
   end
 
   @doc """

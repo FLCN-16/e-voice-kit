@@ -15,8 +15,14 @@ defmodule EVoiceKit.Clients.ElevenLabsTTS do
   use WebSockex
   require Logger
 
+  alias EVoiceKit.Pipeline.BoundedQueue
+
+  # Mailbox bound label for D6 telemetry.
+  @queue_name "tts.elevenlabs"
+
   @default_host "api.elevenlabs.io"
-  @default_voice_id "21m00Tcm4TlvDq8ikWAM" # Rachel
+  # Rachel
+  @default_voice_id "21m00Tcm4TlvDq8ikWAM"
   @default_model_id "eleven_turbo_v2_5"
 
   defstruct session_pid: nil,
@@ -32,8 +38,14 @@ defmodule EVoiceKit.Clients.ElevenLabsTTS do
   @impl EVoiceKit.Providers.TTS
   def start_link(session_pid, call_id, opts \\ []) do
     api_key = opts[:api_key] || Application.get_env(:e_voice_kit, :elevenlabs_api_key)
-    voice_id = opts[:voice_id] || Application.get_env(:e_voice_kit, :elevenlabs_voice_id, @default_voice_id)
-    model_id = opts[:model_id] || Application.get_env(:e_voice_kit, :elevenlabs_model_id, @default_model_id)
+
+    voice_id =
+      opts[:voice_id] ||
+        Application.get_env(:e_voice_kit, :elevenlabs_voice_id, @default_voice_id)
+
+    model_id =
+      opts[:model_id] ||
+        Application.get_env(:e_voice_kit, :elevenlabs_model_id, @default_model_id)
 
     if is_nil(api_key) or api_key == "" do
       Logger.warning("[ElevenLabs:#{call_id}] ELEVENLABS_API_KEY is not configured")
@@ -42,7 +54,8 @@ defmodule EVoiceKit.Clients.ElevenLabsTTS do
     params =
       URI.encode_query(%{
         "model_id" => model_id,
-        "output_format" => "ulaw_8000", # Request native telephony 8kHz μ-law
+        # Request native telephony 8kHz μ-law
+        "output_format" => "ulaw_8000",
         "optimize_streaming_latency" => "4"
       })
 
@@ -69,7 +82,10 @@ defmodule EVoiceKit.Clients.ElevenLabsTTS do
   """
   @impl EVoiceKit.Providers.TTS
   def stream_text(pid, text, continue? \\ true) when is_binary(text) do
-    WebSockex.cast(pid, {:stream_text, text, continue?})
+    case BoundedQueue.admit(pid, @queue_name, :outbound_text, :tts_client) do
+      :ok -> WebSockex.cast(pid, {:stream_text, text, continue?})
+      error -> error
+    end
   end
 
   @doc """
@@ -84,7 +100,9 @@ defmodule EVoiceKit.Clients.ElevenLabsTTS do
 
   @impl true
   def handle_connect(_conn, state) do
-    Logger.info("[ElevenLabs:#{state.call_id}] Connected to ElevenLabs WebSocket stream (Voice: #{state.voice_id})")
+    Logger.info(
+      "[ElevenLabs:#{state.call_id}] Connected to ElevenLabs WebSocket stream (Voice: #{state.voice_id})"
+    )
 
     # Send initial configuration frame
     init_payload = %{

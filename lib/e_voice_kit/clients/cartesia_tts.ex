@@ -8,6 +8,10 @@ defmodule EVoiceKit.Clients.CartesiaTTS do
   use WebSockex
   require Logger
   alias EVoiceKit.Codec.G711
+  alias EVoiceKit.Pipeline.BoundedQueue
+
+  # Mailbox bound label for D6 telemetry.
+  @queue_name "tts.cartesia"
 
   @default_cartesia_url "wss://api.cartesia.ai/tts/websocket"
 
@@ -35,7 +39,10 @@ defmodule EVoiceKit.Clients.CartesiaTTS do
 
   @impl EVoiceKit.Providers.TTS
   def stream_text(pid, text, continue? \\ true) when is_binary(text) do
-    WebSockex.cast(pid, {:stream_text, text, continue?})
+    case BoundedQueue.admit(pid, @queue_name, :outbound_text, :tts_client) do
+      :ok -> WebSockex.cast(pid, {:stream_text, text, continue?})
+      error -> error
+    end
   end
 
   @impl EVoiceKit.Providers.TTS
@@ -64,7 +71,8 @@ defmodule EVoiceKit.Clients.CartesiaTTS do
       },
       "output_format" => %{
         "container" => "raw",
-        "encoding" => "pcm_mulaw", # Request native 8kHz μ-law directly
+        # Request native 8kHz μ-law directly
+        "encoding" => "pcm_mulaw",
         "sample_rate" => 8000
       },
       "continue" => continue?

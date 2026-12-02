@@ -6,6 +6,7 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
   use GenServer
   require Logger
 
+  alias EVoiceKit.Pipeline.BoundedQueue
   alias EVoiceKit.SFU.Router
 
   defstruct [
@@ -68,7 +69,7 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
          route_table: route_table,
          session_pid: Keyword.get(opts, :session_pid),
          pc: pc,
-         audio_queue: :queue.new(),
+         audio_queue: BoundedQueue.new("egress.audio", :egress, :egress_audio),
          outgoing_track_ids: outgoing_track_ids
        }}
     end
@@ -83,7 +84,8 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
 
     case unbound do
       [track_id | _] ->
-        {:reply, :ok, %{state | inbound_track_ids: Map.put(state.inbound_track_ids, track_id, track_sid)}}
+        {:reply, :ok,
+         %{state | inbound_track_ids: Map.put(state.inbound_track_ids, track_id, track_sid)}}
 
       [] ->
         {:reply, :ok, %{state | pending_track_sids: state.pending_track_sids ++ [track_sid]}}
@@ -109,7 +111,9 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
       end
 
     case result do
-      {:ok, answer_sdp} -> {:reply, {:ok, answer_sdp}, state}
+      {:ok, answer_sdp} ->
+        {:reply, {:ok, answer_sdp}, state}
+
       {:error, reason} ->
         Logger.warning("ExWebRTC SDP negotiation failed: #{inspect(reason)}")
         {:reply, {:error, reason}, state}
@@ -124,6 +128,7 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
     result =
       try do
         candidate_string = candidate_map["candidate"] || candidate_map[:candidate] || ""
+
         if candidate_string == "" do
           {:error, :empty_ice_candidate}
         else
@@ -152,12 +157,15 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
        connection_state: state.connection_state,
        ice_state: state.ice_state,
        packets_sent: state.packets_sent,
-       packets_received: state.packets_received
+       packets_received: state.packets_received,
+       audio_queue_len: BoundedQueue.size(state.audio_queue),
+       audio_dropped: state.audio_queue.dropped
      }, state}
   end
 
   @impl true
-  def handle_info({:forwarded_rtp, _app_track_sid, packet}, %{pc: pc} = state) when not is_nil(pc) do
+  def handle_info({:forwarded_rtp, _app_track_sid, packet}, %{pc: pc} = state)
+      when not is_nil(pc) do
     case state.outgoing_track_ids do
       [sender_track_id | _] ->
         if function_exported?(ExWebRTC.PeerConnection, :send_rtp, 3) do
@@ -180,7 +188,9 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
     case {Map.get(state.tracks, track_id), Map.get(packet, :payload)} do
       {%{kind: :audio}, payload} when is_binary(payload) and is_pid(state.session_pid) ->
         send(state.session_pid, {:caller_audio, payload})
-      _ -> :ok
+
+      _ ->
+        :ok
     end
 
     case Map.fetch(state.inbound_track_ids, track_id) do
@@ -204,8 +214,10 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
         "sdpMid" => Map.get(candidate, :sdp_mid, "0"),
         "sdpMLineIndex" => Map.get(candidate, :sdp_m_line_index, 0)
       }
+
       send(state.session_pid, {:local_ice_candidate, cand_map})
     end
+
     {:noreply, state}
   end
 
@@ -225,10 +237,12 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
       case state.pending_track_sids do
         [track_sid | rest] ->
           {:noreply,
-           %{state |
-             tracks: updated_tracks,
-             inbound_track_ids: Map.put(state.inbound_track_ids, track_id, track_sid),
-             pending_track_sids: rest}}
+           %{
+             state
+             | tracks: updated_tracks,
+               inbound_track_ids: Map.put(state.inbound_track_ids, track_id, track_sid),
+               pending_track_sids: rest
+           }}
 
         [] ->
           {:noreply, %{state | tracks: updated_tracks}}
@@ -238,16 +252,23 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
 
   @impl true
   def handle_info(:send_next_audio_packet, state) do
-    case :queue.out(state.audio_queue) do
+    case BoundedQueue.pop(state.audio_queue) do
       {{:value, packet}, queue} ->
         case state.outgoing_track_ids do
           [sender_track_id | _] when not is_nil(state.pc) ->
             apply(ExWebRTC.PeerConnection, :send_rtp, [state.pc, sender_track_id, packet])
-          _ -> :ok
+
+          _ ->
+            :ok
         end
 
-        timer = if :queue.is_empty(queue), do: nil, else: Process.send_after(self(), :send_next_audio_packet, 20)
-        {:noreply, %{state | audio_queue: queue, packets_sent: state.packets_sent + 1, audio_timer: timer}}
+        timer =
+          if BoundedQueue.size(queue) == 0,
+            do: nil,
+            else: Process.send_after(self(), :send_next_audio_packet, 20)
+
+        {:noreply,
+         %{state | audio_queue: queue, packets_sent: state.packets_sent + 1, audio_timer: timer}}
 
       {:empty, _queue} ->
         {:noreply, %{state | audio_timer: nil}}
@@ -269,11 +290,14 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
   end
 
   def handle_cast({:send_audio, mulaw}, state) do
-    {packets, seq, timestamp} = packetize_mulaw(mulaw, state.audio_sequence, state.audio_timestamp)
-    queue = Enum.reduce(packets, state.audio_queue, &:queue.in(&1, &2))
-    was_empty = :queue.is_empty(state.audio_queue)
+    {packets, seq, timestamp} =
+      packetize_mulaw(mulaw, state.audio_sequence, state.audio_timestamp)
+
+    was_empty = BoundedQueue.size(state.audio_queue) == 0
+    {queue, _dropped} = Enum.reduce(packets, state.audio_queue, &BoundedQueue.push(&2, &1))
     state = %{state | audio_queue: queue, audio_sequence: seq, audio_timestamp: timestamp}
-    if was_empty and not :queue.is_empty(queue) and is_nil(state.audio_timer) do
+
+    if was_empty and BoundedQueue.size(queue) > 0 and is_nil(state.audio_timer) do
       send(self(), :send_next_audio_packet)
       {:noreply, state}
     else
@@ -283,7 +307,7 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
 
   def handle_cast(:clear_audio, state) do
     if state.audio_timer, do: Process.cancel_timer(state.audio_timer)
-    {:noreply, %{state | audio_queue: :queue.new(), audio_timer: nil}}
+    {:noreply, %{state | audio_queue: BoundedQueue.clear(state.audio_queue), audio_timer: nil}}
   end
 
   defp start_peer_connection_if_available(opts) do
@@ -312,12 +336,20 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
       case apply(ExWebRTC.PeerConnection, :start_link, [pc_opts]) do
         {:ok, pc} ->
           sender_ids =
-            case apply(ExWebRTC.PeerConnection, :add_transceiver, [pc, :audio, [direction: :sendrecv]]) do
-              {:ok, transceiver} -> [transceiver.sender.id]
+            case apply(ExWebRTC.PeerConnection, :add_transceiver, [
+                   pc,
+                   :audio,
+                   [direction: :sendrecv]
+                 ]) do
+              {:ok, transceiver} ->
+                [transceiver.sender.id]
+
               {:error, reason} ->
                 Logger.warning("Unable to create outgoing audio transceiver: #{inspect(reason)}")
                 []
-              _ -> []
+
+              _ ->
+                []
             end
 
           {pc, sender_ids}
@@ -349,13 +381,31 @@ defmodule EVoiceKit.RTC.PeerConnectionOwner do
 
   defp packetize_mulaw(audio, seq, timestamp, packets) when byte_size(audio) >= 160 do
     <<frame::binary-size(160), rest::binary>> = audio
-    packet = ExRTP.Packet.new(frame, payload_type: 0, sequence_number: seq, timestamp: timestamp, ssrc: 0)
-    packetize_mulaw(rest, rem(seq + 1, 65_536), rem(timestamp + 160, 4_294_967_296), [packet | packets])
+
+    packet =
+      ExRTP.Packet.new(frame,
+        payload_type: 0,
+        sequence_number: seq,
+        timestamp: timestamp,
+        ssrc: 0
+      )
+
+    packetize_mulaw(rest, rem(seq + 1, 65_536), rem(timestamp + 160, 4_294_967_296), [
+      packet | packets
+    ])
   end
 
   defp packetize_mulaw(audio, seq, timestamp, packets) do
-    packet = ExRTP.Packet.new(audio, payload_type: 0, sequence_number: seq, timestamp: timestamp, ssrc: 0)
-    {Enum.reverse([packet | packets]), rem(seq + 1, 65_536), rem(timestamp + byte_size(audio), 4_294_967_296)}
+    packet =
+      ExRTP.Packet.new(audio,
+        payload_type: 0,
+        sequence_number: seq,
+        timestamp: timestamp,
+        ssrc: 0
+      )
+
+    {Enum.reverse([packet | packets]), rem(seq + 1, 65_536),
+     rem(timestamp + byte_size(audio), 4_294_967_296)}
   end
 
   defp generate_id(prefix),
