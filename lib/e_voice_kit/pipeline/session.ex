@@ -104,6 +104,8 @@ defmodule EVoiceKit.Pipeline.Session do
         {:ok, handle} -> handle
         {:error, err} ->
           Logger.error("[Session:#{call_id}] Failed to start initial STT (#{error_kind(err)})")
+          EVoiceKit.Telemetry.client_error(:stt, %{call_id: call_id, phase: :initial, reason: error_kind(err)})
+
           nil
       end
 
@@ -112,6 +114,8 @@ defmodule EVoiceKit.Pipeline.Session do
         {:ok, handle} -> handle
         {:error, err} ->
           Logger.error("[Session:#{call_id}] Failed to start initial TTS (#{error_kind(err)})")
+          EVoiceKit.Telemetry.client_error(:tts, %{call_id: call_id, phase: :initial, reason: error_kind(err)})
+
           nil
       end
 
@@ -126,6 +130,8 @@ defmodule EVoiceKit.Pipeline.Session do
             {:ok, pid} -> {pid, nil, BrainBridge}
             {:error, err} ->
               Logger.error("[Session:#{call_id}] Failed to connect to Brain Bridge: #{inspect(err)}")
+              EVoiceKit.Telemetry.client_error(:llm, %{call_id: call_id, phase: :initial, brain_mode: :bridge, reason: error_kind(err)})
+
               {nil, nil, nil}
           end
 
@@ -134,6 +140,8 @@ defmodule EVoiceKit.Pipeline.Session do
             {:ok, pid} -> {pid, nil, HTTPAgent}
             {:error, err} ->
               Logger.error("[Session:#{call_id}] Failed to start HTTP Agent: #{inspect(err)}")
+              EVoiceKit.Telemetry.client_error(:llm, %{call_id: call_id, phase: :initial, brain_mode: :http, reason: error_kind(err)})
+
               {nil, nil, nil}
           end
 
@@ -142,6 +150,8 @@ defmodule EVoiceKit.Pipeline.Session do
             {:ok, pid} -> {nil, pid, nil}
             {:error, err} ->
               Logger.error("[Session:#{call_id}] Failed to start Native LLM Agent: #{inspect(err)}")
+              EVoiceKit.Telemetry.client_error(:llm, %{call_id: call_id, phase: :initial, brain_mode: :native, reason: error_kind(err)})
+
               {nil, nil, nil}
           end
       end
@@ -502,6 +512,8 @@ defmodule EVoiceKit.Pipeline.Session do
           {:ok, handle} -> handle
           {:error, err} ->
             Logger.error("[Session:#{state.call_id}] Failed to swap STT (#{error_kind(err)})")
+            EVoiceKit.Telemetry.client_error(:stt, %{call_id: state.call_id, phase: :swap, reason: error_kind(err)})
+
             state.stt_handle
         end
       else
@@ -518,6 +530,8 @@ defmodule EVoiceKit.Pipeline.Session do
           {:ok, handle} -> handle
           {:error, err} ->
             Logger.error("[Session:#{state.call_id}] Failed to swap TTS (#{error_kind(err)})")
+            EVoiceKit.Telemetry.client_error(:tts, %{call_id: state.call_id, phase: :swap, reason: error_kind(err)})
+
             state.tts_handle
         end
       else

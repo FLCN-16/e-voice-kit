@@ -15,6 +15,7 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
   alias EVoiceKit.Participants.Participant
   alias EVoiceKit.Rooms.{Registry, Room}
   alias EVoiceKit.SFU.{Router, UpTrack}
+  alias EVoiceKit.Telemetry
 
   defstruct [
     :room,
@@ -122,10 +123,20 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
 
   @impl true
   def init({room_name, opts}) do
+    # Trap exits so terminate/2 (and thus the [:room, :terminated] event) runs
+    # on every deliberate {:stop, _} exit, not only on crashes.
+    Process.flag(:trap_exit, true)
+
     room = Room.new(room_name, opts)
     {:ok, router_pid} = Router.start_link()
 
     Logger.info("RoomCoordinator started for room #{room_name} (sid: #{room.room_sid})")
+
+    Telemetry.room_started(%{
+      room: room_name,
+      room_sid: room.room_sid,
+      tenant_id: Keyword.get(opts, :tenant_id, "default")
+    })
 
     state = %__MODULE__{
       room: room,
@@ -191,6 +202,12 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
         }
 
         Logger.info("Participant joined room #{state.room.name}: #{identity} (#{sid})")
+
+        Telemetry.participant_joined(
+          %{room: state.room.name, identity: identity, participant_sid: sid},
+          map_size(new_participants)
+        )
+
         {:reply, {:ok, participant}, new_state}
     end
   end
@@ -331,6 +348,18 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
   @impl true
   def handle_info(_msg, state), do: {:noreply, state}
 
+  # Room teardown (D1's empty-timer path and crashes all funnel through here)
+  @impl true
+  def terminate(reason, state) do
+    Telemetry.room_terminated(%{
+      room: state.room.name,
+      room_sid: state.room.room_sid,
+      reason: reason
+    })
+
+    :ok
+  end
+
   # --- Internal Helpers ---
 
   defp remove_participant(state, participant_sid) do
@@ -368,6 +397,11 @@ defmodule EVoiceKit.Rooms.RoomCoordinator do
           end)
 
         Logger.info("Participant left room #{state.room.name}: #{participant.identity}")
+
+        Telemetry.participant_left(
+          %{room: state.room.name, identity: participant.identity, participant_sid: participant_sid},
+          map_size(new_participants)
+        )
 
         %{
           state
