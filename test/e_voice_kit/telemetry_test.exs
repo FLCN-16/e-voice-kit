@@ -37,7 +37,7 @@ defmodule EVoiceKit.TelemetryTest do
   describe "room lifecycle events" do
     test "room.started fires on coordinator start with room metadata", %{room_name: room_name} do
       {:ok, pid} = GenServer.start_link(RoomCoordinator, {room_name, [tenant_id: "test-tenant"]})
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      stop_in_on_exit(pid)
 
       assert_receive {:telemetry_event, [:room, :started], %{count: 1}, metadata}, 1_000
       assert metadata.room == room_name
@@ -59,7 +59,7 @@ defmodule EVoiceKit.TelemetryTest do
   describe "participant events" do
     setup %{room_name: room_name} do
       {:ok, pid} = GenServer.start_link(RoomCoordinator, {room_name, []})
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      stop_in_on_exit(pid)
 
       %{coordinator: pid}
     end
@@ -171,6 +171,18 @@ defmodule EVoiceKit.TelemetryTest do
       assert metadata.route == "/rtc/v1/token"
       assert metadata.reason == :issuer_unauthorized
     end
+  end
+
+  # Race-free cleanup: the coordinator may exit between the alive check and the
+  # stop (its :DOWN-driven teardown or another test's leave), so any exit is fine.
+  defp stop_in_on_exit(pid) do
+    on_exit(fn ->
+      try do
+        GenServer.stop(pid, :normal, 1_000)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
   end
 
   defp wait_for_queue_depth(pid, min_len) do
