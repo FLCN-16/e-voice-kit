@@ -23,6 +23,7 @@ defmodule EVoiceKit.SFU.Router do
   require Logger
 
   alias EVoiceKit.SFU.{DownTrack, PacketMapper, UpTrack}
+  alias EVoiceKit.Telemetry
 
   # Inbound slow-subscriber cap: subscribers whose sink mailbox exceeds this depth
   # have forwarded packets dropped (with a `[:sfu, :packet_dropped]` telemetry event)
@@ -231,12 +232,16 @@ defmodule EVoiceKit.SFU.Router do
         case Process.info(down_track.sink_pid, :message_queue_len) do
           {:message_queue_len, len} when len > @max_subscriber_queue_len ->
             # Drop packet for slow subscriber to avoid unbounded memory buffer
-            :telemetry.execute([:sfu, :packet_dropped], %{count: 1}, %{
-              reason: :slow_subscriber,
-              track_sid: down_track.track_sid,
-              subscriber_sid: down_track.subscriber_sid,
-              queue_len: len
-            })
+            # D6 emitted this inline; D7 routes it through the shared
+            # Telemetry contract (same event name, queue_len as measurement).
+            Telemetry.sfu_packet_dropped(
+              %{
+                track_sid: down_track.track_sid,
+                subscriber_sid: down_track.subscriber_sid,
+                reason: :slow_subscriber
+              },
+              len
+            )
 
             :dropped_slow_subscriber
 

@@ -20,7 +20,7 @@ defmodule EVoiceKit.Endpoint do
 
   plug(:dispatch)
 
-  # Health Check Endpoint
+  # Health Check Endpoint (liveness only — never reports down from config drift)
   get "/health" do
     active_calls = EVoiceKit.active_calls_count()
 
@@ -33,6 +33,19 @@ defmodule EVoiceKit.Endpoint do
     conn
     |> put_resp_content_type("application/json")
     |> send_resp(200, Jason.encode!(response))
+  end
+
+  # Readiness Probe — gates a node out of load-balancer rotation when it cannot
+  # serve traffic (dev-default secret, dead registry, unconfigured providers).
+  get "/ready" do
+    {ready?, checks} = EVoiceKit.Health.ready()
+
+    status = if ready?, do: 200, else: 503
+    body = %{"status" => if(ready?, do: "ready", else: "not_ready"), "checks" => checks}
+
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(status, Jason.encode!(body))
   end
 
   # Inbound Twilio Media Stream WebSocket
@@ -244,6 +257,11 @@ defmodule EVoiceKit.Endpoint do
 
     cond do
       not authorized ->
+        EVoiceKit.Telemetry.webhook_rejected(%{
+          route: "/rtc/v1/token",
+          reason: :issuer_unauthorized
+        })
+
         conn |> put_resp_content_type("application/json") |> send_resp(401, Jason.encode!(%{"error" => "issuer_unauthorized"}))
 
       not valid_request ->
