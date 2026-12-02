@@ -31,8 +31,15 @@
     "path": "/webhooks/vonage/events",
     "content_type": "application/json",
     "body": "{\"uuid\":\"aaaaaaaa-bbbb-cccc-dddd-0123456789ab\",\"status\":\"completed\"}",
-    "valid_jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjQxMDI0NDQ4MDAsImFwaV9rZXkiOiJ0ZXN0LWFwaS1rZXkiLCJwYXlsb2FkX2hhc2giOiIxY2UwZjNjZWRjYmIzNGQ5ZjcwMWM4NGRhMzk3MzE1NzdjYzNkNjMwNmIzYmMyZjYwOGE0NDQyY2VlZjRkNTRiIn0.VUp4CAtFZfpvCuN7sm6EGgN3y2sPVuiThFkEoVH82-0",
-    "invalid_jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjQxMDI0NDQ4MDAsImFwaV9rZXkiOiJ0ZXN0LWFwaS1rZXkiLCJwYXlsb2FkX2hhc2giOiIxY2UwZjNjZWRjYmIzNGQ5ZjcwMWM4NGRhMzk3MzE1NzdjYzNkNjMwNmIzYmMyZjYwOGE0NDQyY2VlZjRkNTRiIn0.EeINnfkSrMFKt8UlsDQC-MnXRj-qjIL-e65e80Tnb2M",
-    "expired_jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjEwMDAwMDAwMDAsImFwaV9rZXkiOiJ0ZXN0LWFwaS1rZXkifQ.4sZjBqMPqyL4Y2VCx4m946bQSZ8YpyudZgLgsx8UX0c"
+    "claims": {
+      "exp": 4102444800,
+      "api_key": "test-api-key",
+      "payload_hash": "1ce0f3cedcbb34d9f701c84da39731577cc3d6306b3bc2f608a4442ceef4d54b"
+    },
+    "expired_claims": {
+      "exp": 1000000000,
+      "api_key": "test-api-key",
+      "payload_hash": "1ce0f3cedcbb34d9f701c84da39731577cc3d6306b3bc2f608a4442ceef4d54b"
+    }
   }
 }

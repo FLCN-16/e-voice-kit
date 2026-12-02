@@ -136,7 +136,7 @@ defmodule EVoiceKit.Transports.WebhookSignatureTest do
   # Vonage — HS256 bearer JWT per the signed-webhooks docs.
 
   test "captured valid Vonage vector returns 200 with no rejection event" do
-    conn = vonage_webhook(@fixtures["vonage"], @fixtures["vonage"]["valid_jwt"])
+    conn = vonage_webhook(@fixtures["vonage"], valid_vonage_jwt())
 
     assert conn.status == 200
     assert Jason.decode!(conn.resp_body)["received"] == true
@@ -150,13 +150,13 @@ defmodule EVoiceKit.Transports.WebhookSignatureTest do
   end
 
   test "Vonage route rejects a JWT signed with the wrong secret with 403" do
-    conn = vonage_webhook(@fixtures["vonage"], @fixtures["vonage"]["invalid_jwt"])
+    conn = vonage_webhook(@fixtures["vonage"], wrong_secret_vonage_jwt())
 
     assert_invalid_signature(conn, "/webhooks/vonage/events", :vonage, :invalid_signature)
   end
 
   test "Vonage route rejects an expired JWT with 403" do
-    conn = vonage_webhook(@fixtures["vonage"], @fixtures["vonage"]["expired_jwt"])
+    conn = vonage_webhook(@fixtures["vonage"], expired_vonage_jwt())
 
     assert_invalid_signature(conn, "/webhooks/vonage/events", :vonage, :token_expired)
   end
@@ -167,7 +167,7 @@ defmodule EVoiceKit.Transports.WebhookSignatureTest do
         "body" => "{\"uuid\":\"tampered-not-the-signed-call\",\"status\":\"completed\"}"
       })
 
-    conn = vonage_webhook(tampered, @fixtures["vonage"]["valid_jwt"])
+    conn = vonage_webhook(tampered, valid_vonage_jwt())
 
     assert_invalid_signature(conn, "/webhooks/vonage/events", :vonage, :payload_hash_mismatch)
   end
@@ -190,7 +190,7 @@ defmodule EVoiceKit.Transports.WebhookSignatureTest do
     conn = telnyx_webhook(@fixtures["telnyx"], @fixtures["telnyx"]["valid_signature"])
     assert_invalid_signature(conn, "/webhooks/telnyx/events", :telnyx, :not_configured)
 
-    conn = vonage_webhook(@fixtures["vonage"], @fixtures["vonage"]["valid_jwt"])
+    conn = vonage_webhook(@fixtures["vonage"], valid_vonage_jwt())
     assert_invalid_signature(conn, "/webhooks/vonage/events", :vonage, :not_configured)
   end
 
@@ -201,6 +201,28 @@ defmodule EVoiceKit.Transports.WebhookSignatureTest do
   end
 
   # Helpers
+
+  # Vonage JWTs are built at test time from the pinned claims and secret so no
+  # token literals are committed — secret scanners flag even synthetic JWTs.
+  defp valid_vonage_jwt,
+    do: build_vonage_jwt(@fixtures["vonage"]["claims"], @fixtures["vonage"]["secret"])
+
+  defp expired_vonage_jwt,
+    do: build_vonage_jwt(@fixtures["vonage"]["expired_claims"], @fixtures["vonage"]["secret"])
+
+  defp wrong_secret_vonage_jwt,
+    do: build_vonage_jwt(@fixtures["vonage"]["claims"], "not-the-pinned-secret")
+
+  defp build_vonage_jwt(claims, secret) do
+    header = Base.url_encode64(Jason.encode!(%{"alg" => "HS256", "typ" => "JWT"}), padding: false)
+    payload = Base.url_encode64(Jason.encode!(claims), padding: false)
+
+    signature =
+      :crypto.mac(:hmac, :sha256, secret, header <> "." <> payload)
+      |> Base.url_encode64(padding: false)
+
+    header <> "." <> payload <> "." <> signature
+  end
 
   defp post_webhook(spec, signature) do
     conn(:post, spec["path"], spec["body"])
