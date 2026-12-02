@@ -19,6 +19,11 @@ config :e_voice_kit, :queue_bounds,
   tts_client: 200,
   egress_audio: 200
 
+# D2: bounded pre-auth window — a connected signaling socket must send
+# client_hello within this deadline or the connection is closed (WS close
+# code 4400). Set to :infinity to disable (not recommended in production).
+config :e_voice_kit, :hello_deadline_ms, 10_000
+
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id, :call_id]

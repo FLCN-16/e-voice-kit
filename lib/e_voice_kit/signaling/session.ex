@@ -27,12 +27,18 @@ defmodule EVoiceKit.Signaling.Session do
     :pipeline_session_pid,
     :permissions,
     :subscribed_track_sid,
+    :hello_timer,
     state: :await_client_hello,
     negotiation: nil,
     authenticated: false,
     media_ready?: false,
     outbound_seq: 0
   ]
+
+  # D2: an authenticated socket must say client_hello within this window or it
+  # is closed — no infinite unauthenticated connections. Configurable via
+  # `:hello_deadline_ms`; `:infinity` disables the deadline (tests, tooling).
+  @default_hello_deadline_ms 10_000
 
   @type state ::
           :await_client_hello
@@ -85,6 +91,7 @@ defmodule EVoiceKit.Signaling.Session do
       initial_token: initial_token,
       state: :await_client_hello,
       negotiation: neg,
+      hello_timer: arm_hello_timer(),
       permissions: %{
         "can_publish" => true,
         "can_subscribe" => true,
@@ -153,6 +160,17 @@ defmodule EVoiceKit.Signaling.Session do
 
   def handle_info(:rtc_media_ready, state), do: {:noreply, state}
 
+  # D2: the pre-auth window expired without a client_hello — close the socket.
+  def handle_info(:hello_deadline, %__MODULE__{state: :await_client_hello} = state) do
+    Logger.warning("[Signaling:#{state.session_id}] Closing connection: client_hello deadline exceeded")
+
+    if is_pid(state.transport_pid), do: send(state.transport_pid, :hello_deadline_exceeded)
+
+    {:stop, :normal, state}
+  end
+
+  def handle_info(:hello_deadline, state), do: {:noreply, state}
+
   def handle_info({:caller_audio, mulaw}, state) do
     if is_pid(state.pipeline_session_pid),
       do: send(state.pipeline_session_pid, {:caller_audio, mulaw})
@@ -194,6 +212,9 @@ defmodule EVoiceKit.Signaling.Session do
   # --- Protocol Message Dispatchers ---
 
   defp dispatch_message(%__MODULE__{state: :await_client_hello} = state, :client_hello, payload, req_id) do
+    # Hello arrived in time — the pre-auth window is over.
+    if is_reference(state.hello_timer), do: Process.cancel_timer(state.hello_timer)
+
     client_version = payload["protocol_version"] || 1
     client_encs = payload["client_encoders"] || payload["encoders"] || ["none"]
     client_decs = payload["client_decoders"] || payload["decoders"] || ["none"]
@@ -497,6 +518,18 @@ defmodule EVoiceKit.Signaling.Session do
   end
 
   # --- Internal Encoders & Decoders ---
+
+  # D2: arm the bounded pre-auth window. `:infinity` (or an unparseable value)
+  # disables the deadline.
+  defp arm_hello_timer do
+    deadline = Application.get_env(:e_voice_kit, :hello_deadline_ms, @default_hello_deadline_ms)
+
+    if is_integer(deadline) and deadline > 0 do
+      Process.send_after(self(), :hello_deadline, deadline)
+    else
+      nil
+    end
+  end
 
   defp validate_inbound_compression(%__MODULE__{negotiation: nil}, _envelope), do: :ok
 
