@@ -24,6 +24,12 @@ config :e_voice_kit, :queue_bounds,
 # code 4400). Set to :infinity to disable (not recommended in production).
 config :e_voice_kit, :hello_deadline_ms, 10_000
 
+# D5: reconnect window — how long a room holds the membership, tracks and
+# subscriptions of a participant whose socket dropped without a goodbye.
+# A resume with a valid token inside the window reattaches; expiry runs the
+# full teardown. Set to :infinity to disable expiry (not recommended).
+config :e_voice_kit, :reconnect_window_ms, 30_000
+
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id, :call_id]

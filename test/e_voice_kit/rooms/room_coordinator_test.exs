@@ -1,6 +1,7 @@
 defmodule EVoiceKit.Rooms.RoomCoordinatorTest do
   use ExUnit.Case, async: true
 
+  alias EVoiceKit.Participants.Participant
   alias EVoiceKit.Rooms.RoomCoordinator
 
   setup do
@@ -67,7 +68,7 @@ defmodule EVoiceKit.Rooms.RoomCoordinatorTest do
       assert :ok = RoomCoordinator.unpublish_track(coord, track_sid)
     end
 
-    test "cleans up participant when session process dies", %{coordinator: coord} do
+    test "holds participant in :reconnecting when session process dies (D5)", %{coordinator: coord} do
       # Spawn a temporary process representing participant session
       test_session = spawn(fn -> receive do: (:stop -> :ok) end)
 
@@ -78,8 +79,14 @@ defmodule EVoiceKit.Rooms.RoomCoordinatorTest do
       Process.exit(test_session, :kill)
       :timer.sleep(20)
 
-      # Coordinator should automatically remove dead participant
-      assert length(RoomCoordinator.list_participants(coord)) == 0
+      # D5: an unclean drop (no goodbye) parks the participant in :reconnecting
+      # instead of removing them — membership, tracks and subscriptions are held
+      # for the reconnect window. Window-expiry teardown and resume are covered
+      # by the signaling reconnect tests.
+      assert [%Participant{participant_sid: sid, state: :reconnecting}] =
+               RoomCoordinator.list_participants(coord)
+
+      assert sid == user.participant_sid
     end
 
     test "isolates identical room names across tenants" do
@@ -220,16 +227,17 @@ defmodule EVoiceKit.Rooms.RoomCoordinatorTest do
       assert {:ok, alice} = RoomCoordinator.join_participant(coord, "alice", session_pid: c1)
       assert {:ok, _bob} = RoomCoordinator.join_participant(coord, "bob", session_pid: c2)
 
-      # c2 dies without a clean leave; the coordinator's :DOWN handling removes
-      # its membership and broadcasts the leave to the surviving session.
+      # c2 dies without a clean leave; D5 parks bob in :reconnecting (membership
+      # held for the reconnect window), so no participant_left is broadcast at
+      # drop time — it arrives only if the window expires.
       Process.exit(c2, :kill)
 
-      assert_receive {:broadcast, ^c1, :participant_left,
-                      %{"participant" => %{"identity" => "bob"}}}
+      refute_receive {:broadcast, ^c1, :participant_left, _}, 200
 
       drain_broadcasts()
 
-      # Publishing still fans out to the surviving session — no error, no dead pid
+      # Publishing still fans out to the surviving session — no error, no dead
+      # pid: bob's dead session in the broadcast list is silently skipped
       assert {:ok, track_sid} =
                RoomCoordinator.publish_track(coord, alice.participant_sid, %{kind: "audio"})
 
