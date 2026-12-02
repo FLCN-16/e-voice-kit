@@ -54,7 +54,9 @@ defmodule EVoiceKit.Telemetry do
   @doc "Emitted per dropped packet for a slow subscriber on the SFU path."
   @spec sfu_packet_dropped(metadata(), non_neg_integer()) :: :ok
   def sfu_packet_dropped(metadata, queue_len) do
-    execute([:sfu, :packet_dropped], %{count: 1, queue_len: queue_len}, metadata)
+    # queue_len rides in metadata to match the shape D6's backpressure tests
+    # pin; the count measurement is the drop counter itself.
+    execute([:sfu, :packet_dropped], %{count: 1}, Map.put(metadata, :queue_len, queue_len))
   end
 
   @doc "Emitted when a bounded queue sheds its oldest entry (drop policy: drop-oldest)."

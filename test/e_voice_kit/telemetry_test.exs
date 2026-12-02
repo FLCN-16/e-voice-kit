@@ -123,7 +123,7 @@ defmodule EVoiceKit.TelemetryTest do
 
       assert_receive {:telemetry_event, [:sfu, :packet_dropped], measurements, metadata}, 1_000
       assert measurements.count == 1
-      assert measurements.queue_len > 500
+      assert metadata.queue_len > 500
       assert metadata.track_sid == track_sid
       assert metadata.subscriber_sid == "subscriber-1"
       assert metadata.reason == :slow_subscriber
