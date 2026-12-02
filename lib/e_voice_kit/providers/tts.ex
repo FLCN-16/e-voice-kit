@@ -121,13 +121,19 @@ defmodule EVoiceKit.Providers.TTS do
                 call_id: nil,
                 provider_state: %{}
 
+      # Overridable callbacks are invoked late-bound so the compiler cannot
+      # infer a concrete provider's callback return type and flag the shared
+      # dispatch clauses below as unreachable (warnings-as-errors) — each
+      # provider returns only a subset of the documented shapes.
+      defp cb(fun, args), do: apply(__MODULE__, fun, args)
+
       # ------------------------------------------------------------------------
       # Public Provider API
       # ------------------------------------------------------------------------
 
       @impl EVoiceKit.Providers.TTS
       def start_link(session_pid, call_id, opts \\ []) do
-        case build_connection(call_id, opts) do
+        case cb(:build_connection, [call_id, opts]) do
           {:ok, url, headers, provider_state} ->
             state = %__MODULE__{
               session_pid: session_pid,
@@ -166,7 +172,7 @@ defmodule EVoiceKit.Providers.TTS do
 
       @impl WebSockex
       def handle_cast({:stream_text, text, continue?}, state) do
-        case encode_text_frame(text, continue?, state) do
+        case cb(:encode_text_frame, [text, continue?, state]) do
           {:reply, frame, new_state} ->
             {:reply, frame, new_state}
 
@@ -180,7 +186,7 @@ defmodule EVoiceKit.Providers.TTS do
 
       @impl WebSockex
       def handle_cast(:abort_synthesis, state) do
-        case encode_abort_frame(state) do
+        case cb(:encode_abort_frame, [state]) do
           {:reply, frame, new_state} ->
             {:reply, frame, new_state}
 
@@ -194,7 +200,7 @@ defmodule EVoiceKit.Providers.TTS do
 
       @impl WebSockex
       def handle_frame(frame, state) do
-        case parse_audio_event(frame, state) do
+        case cb(:parse_audio_event, [frame, state]) do
           # 1. Audio payload chunk
           {:audio, raw_bytes, new_state} ->
             unquote(

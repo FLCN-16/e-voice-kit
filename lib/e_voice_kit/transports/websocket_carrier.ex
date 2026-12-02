@@ -23,13 +23,19 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
                 session_pid: nil,
                 carrier_data: %{}
 
+      # Overridable carrier callbacks are invoked late-bound so the compiler
+      # cannot infer a concrete carrier's callback return type and flag the
+      # shared dispatch clauses below as unreachable (warnings-as-errors) —
+      # each carrier returns only a subset of the documented shapes.
+      defp cb(fun, args), do: apply(__MODULE__, fun, args)
+
       # ------------------------------------------------------------------------
       # WebSock Callbacks
       # ------------------------------------------------------------------------
 
       @impl WebSock
       def init(args) do
-        case init_carrier(args) do
+        case cb(:init_carrier, [args]) do
           {:ok, carrier_data} ->
             {:ok, %__MODULE__{carrier_data: carrier_data}}
 
@@ -54,7 +60,6 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
       def handle_in({:binary, binary_data}, state) do
         dispatch_carrier_event(binary_data, state)
       end
-
       # ------------------------------------------------------------------------
       # Telephony Session Callbacks (Messages from EVoiceKit.Pipeline.Session)
       # ------------------------------------------------------------------------
@@ -62,7 +67,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
       # Outbound Synthesized Audio from Agent
       @impl WebSock
       def handle_info({:send_audio, mulaw_chunk}, state) do
-        case encode_media_frame(mulaw_chunk, state) do
+        case cb(:encode_media_frame, [mulaw_chunk, state]) do
           {:reply, frame, new_state} ->
             {:reply, :ok, frame, new_state}
 
@@ -77,7 +82,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
       # Playback Synchronization Mark request from Session
       @impl WebSock
       def handle_info({:send_mark, mark_name}, state) do
-        case encode_mark_frame(mark_name, state) do
+        case cb(:encode_mark_frame, [mark_name, state]) do
           {:reply, frame, new_state} ->
             {:reply, :ok, frame, new_state}
 
@@ -94,7 +99,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
       def handle_info(:clear_audio, state) do
         Logger.debug("[#{carrier_name()}:#{state.call_id}] Flushing carrier playback buffer (barge-in)")
 
-        case encode_clear_frame(state) do
+        case cb(:encode_clear_frame, [state]) do
           {:reply, frame, new_state} ->
             {:reply, :ok, frame, new_state}
 
@@ -111,7 +116,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
       def handle_info(:hangup, state) do
         Logger.info("[#{carrier_name()}:#{state.call_id}] Disconnecting call per agent request")
 
-        case encode_hangup_frame(state) do
+        case cb(:encode_hangup_frame, [state]) do
           {:reply, frame, new_state} ->
             {:reply, :ok, frame, new_state}
 
@@ -128,7 +133,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
       def handle_info({:transfer, destination}, state) do
         Logger.info("[#{carrier_name()}:#{state.call_id}] Transferring call to #{destination}")
 
-        case encode_transfer_frame(destination, state) do
+        case cb(:encode_transfer_frame, [destination, state]) do
           {:reply, frame, new_state} ->
             {:reply, :ok, frame, new_state}
 
@@ -143,7 +148,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
       # Catch-all for other process messages
       @impl WebSock
       def handle_info(other, state) do
-        handle_custom_info(other, state)
+        cb(:handle_custom_info, [other, state])
       end
 
       @impl WebSock
@@ -190,7 +195,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
 
           _other ->
             # 2. Check vendor stop / disconnect event
-            case parse_stop_event(payload, state) do
+            case cb(:parse_stop_event, [payload, state]) do
               {:hangup, reason} ->
                 Logger.info("[#{carrier_name()}:#{state.call_id}] Caller hung up (#{reason})")
                 if state.session_pid, do: send(state.session_pid, {:caller_hangup, reason})
@@ -198,7 +203,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
 
               :ignore ->
                 # 3. Check for Call Setup / Start Event
-                case parse_start_event(payload, state) do
+                case cb(:parse_start_event, [payload, state]) do
                   {:ok, call_id, session_opts, new_state} ->
                     Logger.info("[#{carrier_name()}:#{call_id}] Initializing session with opts: #{inspect(session_opts)}")
 
@@ -216,7 +221,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
 
                   :ignore ->
                     # 4. Check for Inbound Media (Audio)
-                    case parse_media_event(payload, state) do
+                    case cb(:parse_media_event, [payload, state]) do
                       {:ok, mulaw_audio, new_state} ->
                         if state.session_pid do
                           send(state.session_pid, {:caller_audio, mulaw_audio})
@@ -225,7 +230,7 @@ defmodule EVoiceKit.Transports.WebSocketCarrier do
                         {:ok, new_state}
 
                       :ignore ->
-                        handle_custom_in(payload, state)
+                        cb(:handle_custom_in, [payload, state])
 
                       {:error, reason} ->
                         Logger.debug("[#{carrier_name()}] Error parsing media: #{inspect(reason)}")
