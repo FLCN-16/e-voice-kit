@@ -14,7 +14,7 @@ defmodule EVoiceKit.Pipeline.SessionTest do
       assert {:noreply, ending_state} = Session.handle_info(:brain_end_call, state)
       assert ending_state.end_after_tts?
       assert ending_state.status == :speaking
-      assert_receive {:"$gen_cast", {:stream_text, "Goodbye, Maya.", false}}
+      assert_receive {:"$websockex_cast", {:stream_text, "Goodbye, Maya.", false}}
 
       audio = :binary.copy(<<0xFF>>, 160)
       assert {:noreply, audio_state} = Session.handle_info({:tts_audio_chunk, audio}, ending_state)
@@ -40,7 +40,7 @@ defmodule EVoiceKit.Pipeline.SessionTest do
                Session.handle_info({:brain_goodbye, "Goodbye, {{user_name}}!"}, state)
 
       assert updated_state.goodbye_message == "Goodbye, {{user_name}}!"
-      assert_receive {:"$gen_cast", {:stream_text, "Goodbye, {{user_name}}!", false}}
+      assert_receive {:"$websockex_cast", {:stream_text, "Goodbye, {{user_name}}!", false}}
     end
 
     test "hangs up immediately when the optional goodbye is not configured" do
