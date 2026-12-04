@@ -39,7 +39,7 @@
 ## Supported Providers
 
 ### 1. Conversational LLMs (`EVoiceKit.LLM.Agent`)
-* **Groq** (`:groq`): Ultra-low-latency Llama-3.3-70B inference (~150ms TTFT).
+* **Groq** (`:groq`): Low-latency Llama-3.3-70B inference.
 * **Cerebras** (`:cerebras`): High-speed Llama-3.1-8B/70B inference.
 * **OpenAI** (`:openai`): GPT-4o and GPT-4o-mini with streaming function calling.
 * **Anthropic** (`:anthropic`): Claude 3.5 Sonnet and Haiku via HTTP/2 SSE.
@@ -54,7 +54,7 @@
 
 ### 3. Text-to-Speech (TTS)
 * **ElevenLabs** (`:elevenlabs`): Turbo v2.5 & Dialogue WebSocket streaming with native `ulaw_8000` telephony output (zero local transcoding).
-* **Cartesia Sonic** (`:cartesia`): Ultra-low-latency (<100ms) WebSocket streaming with native μ-law output.
+* **Cartesia Sonic** (`:cartesia`): Low-latency WebSocket streaming with native μ-law output.
 * **Fish Audio** (`:fishaudio`): High-naturalness `s2.1-pro` model with HTTP/2 chunked transfer and real-time PCM transcoding.
 * **Sarvam AI Bulbul** (`:sarvam`): Ultra-low-latency streaming TTS for Indic languages (`hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, etc.).
 * **OpenAI Realtime TTS** (`:openai`): Low-latency streaming speech synthesis via OpenAI Realtime protocol.
@@ -100,7 +100,7 @@ Pipeline.SessionSupervisor      Rooms.RoomDynamicSupervisor
 
 #### Telephony Gateway & Conversational Brain
 * **`EVoiceKit.Codec.G711`**: Native Elixir binary pattern-matching decoder/encoder for 8kHz μ-law (PCMU) to 16-bit linear PCM. Zero external C dependencies.
-* **`EVoiceKit.Pipeline.Session`**: State machine managing telephony call turns, conversational fillers, and sub-50ms barge-in interruptions.
+* **`EVoiceKit.Pipeline.Session`**: State machine managing telephony call turns, conversational fillers, and barge-in interruptions.
 * **`EVoiceKit.Pipeline.Buffer`**: Frame packetizer for 20ms (160-byte) audio streaming with instant flush capabilities.
 * **`EVoiceKit.Transports.WebSocketCarrier`**: Base carrier implementation for Twilio, Telnyx, and Vonage media streams.
 * **`EVoiceKit.Transports.SIPCarrier`**: SIP/RTP carrier trunk handler.
@@ -217,7 +217,7 @@ When a caller requests a language or persona change (e.g. *"Can you speak in Hin
   "speaker": "meera"
 }
 ```
-The call session terminates the previous STT/TTS child clients and launches the new ones in **< 50ms**, while telephony audio continues uninterrupted.
+The call session terminates the previous STT/TTS child clients and launches the new ones while telephony audio continues uninterrupted.
 
 ### 3. Mid-Call Hot-Swap via REST API
 ```bash
@@ -245,7 +245,7 @@ EVoiceKit.reconfigure_call("call_stream_id", %{
 E-Voice-Kit resolves multi-tenancy and assistant configuration across all channels:
 
 1. **Telephony Ingress (Twilio / Telnyx / Vonage):**
-   * Uses Dialed Number Identification Service (DNIS): `To` dialed phone number maps to tenant and assistant in PostgreSQL.
+   * Uses Dialed Number Identification Service (DNIS): the `To` dialed phone number is used as the tenant and assistant identifier. `EVoiceKit.Endpoint` passes `tenant_id` and `assistant_id` through to the call session as-is — there is no built-in tenant store; mapping a dialed number to configuration is left to your backend or the Brain Bridge/agent handshake.
    * `POST /twiml` injects `tenant_id` and `assistant_id` as `<Parameter>` tags into the media stream.
 
 2. **Direct SIP Trunks (RFC 3261):**
